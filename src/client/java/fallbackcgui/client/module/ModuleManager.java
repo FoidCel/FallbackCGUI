@@ -11,9 +11,9 @@ public class ModuleManager {
     private final List<Module> modules = new ArrayList<>();
 
     public ModuleManager() {
-        modules.add(createExampleModule("Example Feature 1", "Sample module for Example 1", Category.FALLBACK));
-        modules.add(createExampleModule("Example Feature 2", "Sample module for Example 2", Category.RENDER));
-        modules.add(createExampleModule("Example Feature 3", "Sample module for Example 3", Category.CLIENT));
+        modules.add(createExampleModule("Example Feature 1", "Sample module for Example 1", Category.EXAMPLE_1));
+        modules.add(createExampleModule("Example Feature 2", "Sample module for Example 2", Category.EXAMPLE_2));
+        modules.add(createExampleModule("Example Feature 3", "Sample module for Example 3", Category.EXAMPLE_3));
     }
 
     private Module createExampleModule(String name, String description, Category category) {

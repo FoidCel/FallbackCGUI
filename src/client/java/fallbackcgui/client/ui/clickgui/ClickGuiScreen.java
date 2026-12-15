@@ -39,7 +39,7 @@ public class ClickGuiScreen extends Screen {
     private static final Style FONT_STYLE = Style.EMPTY.withFont(SPACE_MONO);
     private static final Style FONT_STYLE_BOLD = Style.EMPTY.withFont(SPACE_MONO);
 
-    private Category selectedCategory = Category.FALLBACK;
+    private Category selectedCategory = Category.EXAMPLE_1;
     private Module expandedModule = null;
     private Module drawerModule = null;
     private Module bindingModule = null;
