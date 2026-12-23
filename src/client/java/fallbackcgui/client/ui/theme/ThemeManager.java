@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -17,12 +18,12 @@ public final class ThemeManager {
     public static final ThemeManager INSTANCE = new ThemeManager();
 
     private final List<Theme> themes = new ArrayList<>();
-    private int activeIndex = 0;
-    private boolean loaded = false;
+    private final List<Theme> unmodifiableThemes = Collections.unmodifiableList(themes);
+    private volatile int activeIndex = 0;
+    private volatile boolean loaded = false;
 
     private ThemeManager() {
         registerThemes();
-        load();
     }
 
     private void registerThemes() {
@@ -233,13 +234,84 @@ public final class ThemeManager {
             0x385EEAD4,
             new int[]{0xFF041010, 0xFF081818, 0xFF5EEAD4, 0xFF1B4641}
         ));
+
+        themes.add(new Theme(
+            "Crimson",
+            "Obsidian + red",
+            0xFFEF4444,
+            0xFFF87171,
+            0xA6140709,
+            0xFF210C10,
+            0x22EF4444,
+            0xFF808594,
+            0x38EF4444,
+            new int[]{0xFF140709, 0xFF210C10, 0xFFEF4444, 0xFF7A2224}
+        ));
+
+        themes.add(new Theme(
+            "Amber",
+            "Charcoal + amber",
+            0xFFF59E0B,
+            0xFFFBBF24,
+            0xA6161108,
+            0xFF241B0D,
+            0x22F59E0B,
+            0xFF808594,
+            0x38F59E0B,
+            new int[]{0xFF161108, 0xFF241B0D, 0xFFF59E0B, 0xFF7D5108}
+        ));
+
+        themes.add(new Theme(
+            "Violet",
+            "Midnight + violet",
+            0xFF8B5CF6,
+            0xFFA78BFA,
+            0xA60E0A1A,
+            0xFF1A132D,
+            0x228B5CF6,
+            0xFF808594,
+            0x388B5CF6,
+            new int[]{0xFF0E0A1A, 0xFF1A132D, 0xFF8B5CF6, 0xFF4C3287}
+        ));
+
+        themes.add(new Theme(
+            "Sunset",
+            "Espresso + orange",
+            0xFFF97316,
+            0xFFFB923C,
+            0xA6170C07,
+            0xFF26150D,
+            0x22F97316,
+            0xFF808594,
+            0x38F97316,
+            new int[]{0xFF170C07, 0xFF26150D, 0xFFF97316, 0xFF833D0B}
+        ));
+
+        themes.add(new Theme(
+            "Ice",
+            "Arctic + sky blue",
+            0xFF38BDF8,
+            0xFF7DD3FC,
+            0xA609131A,
+            0xFF10202B,
+            0x2238BDF8,
+            0xFF808594,
+            0x3838BDF8,
+            new int[]{0xFF09131A, 0xFF10202B, 0xFF38BDF8, 0xFF1C607E}
+        ));
+    }
+
+    public synchronized void registerTheme(Theme theme) {
+        if (theme != null) {
+            themes.add(theme);
+        }
     }
 
     public List<Theme> getThemes() {
-        return Collections.unmodifiableList(themes);
+        return unmodifiableThemes;
     }
 
-    public Theme getActiveTheme() {
+    public synchronized Theme getActiveTheme() {
         if (!loaded) {
             load();
         }
@@ -249,14 +321,14 @@ public final class ThemeManager {
         return themes.get(activeIndex);
     }
 
-    public int getActiveIndex() {
+    public synchronized int getActiveIndex() {
         if (!loaded) {
             load();
         }
         return activeIndex;
     }
 
-    public void setActiveTheme(int index) {
+    public synchronized void setActiveTheme(int index) {
         if (index >= 0 && index < themes.size()) {
             this.activeIndex = index;
             this.loaded = true;
@@ -264,7 +336,8 @@ public final class ThemeManager {
         }
     }
 
-    public void setActiveTheme(String name) {
+    public synchronized void setActiveTheme(String name) {
+        if (name == null) return;
         for (int i = 0; i < themes.size(); i++) {
             if (themes.get(i).name().equalsIgnoreCase(name)) {
                 this.activeIndex = i;
@@ -304,11 +377,7 @@ public final class ThemeManager {
     }
 
     private Path getConfigFile() {
-        Minecraft mc = Minecraft.getInstance();
-        Path gameDir = (mc != null && mc.gameDirectory != null)
-            ? mc.gameDirectory.toPath()
-            : FabricLoader.getInstance().getGameDir();
-        Path dir = gameDir.resolve("fallbackcgui");
+        Path dir = FabricLoader.getInstance().getConfigDir().resolve("fallbackcgui");
         try {
             Files.createDirectories(dir);
         } catch (Exception e) {
@@ -317,9 +386,12 @@ public final class ThemeManager {
         return dir.resolve("theme.txt");
     }
 
-    private void save() {
+    private synchronized void save() {
         try {
-            Files.writeString(getConfigFile(), getActiveTheme().name(), StandardCharsets.UTF_8);
+            Path target = getConfigFile();
+            Path tmp = target.resolveSibling("theme.txt.tmp");
+            Files.writeString(tmp, getActiveTheme().name(), StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (Exception e) {
             LOGGER.warn("Failed to save active theme", e);
         }
@@ -328,7 +400,7 @@ public final class ThemeManager {
     public synchronized void load() {
         try {
             Path f = getConfigFile();
-            if (Files.isRegularFile(f)) {
+            if (Files.isRegularFile(f) && Files.size(f) <= 1024L) {
                 String name = Files.readString(f, StandardCharsets.UTF_8).trim();
                 if (!name.isEmpty()) {
                     for (int i = 0; i < themes.size(); i++) {

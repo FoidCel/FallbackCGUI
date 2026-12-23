@@ -4,9 +4,35 @@ import java.awt.Color;
 
 public class ColorSetting extends Setting<Color> {
     private boolean expanded = false;
+    private final float[] hsbCache = new float[3];
+    private boolean hsbInitialized = false;
+    private String hexCache = null;
+    private String alphaPctCache = null;
 
     public ColorSetting(String name, String description, Color defaultValue) {
-        super(name, description, defaultValue);
+        super(name, description, defaultValue != null ? defaultValue : Color.WHITE);
+        syncHsbFromColor(getValue());
+    }
+
+    private void syncHsbFromColor(Color c) {
+        Color safe = c != null ? c : Color.WHITE;
+        Color.RGBtoHSB(safe.getRed(), safe.getGreen(), safe.getBlue(), hsbCache);
+        hsbInitialized = true;
+    }
+
+    @Override
+    public Color getValue() {
+        Color v = super.getValue();
+        return v != null ? v : Color.WHITE;
+    }
+
+    @Override
+    public void setValue(Color value) {
+        Color safe = value != null ? value : Color.WHITE;
+        super.setValue(safe);
+        syncHsbFromColor(safe);
+        this.hexCache = null;
+        this.alphaPctCache = null;
     }
 
     public int getRGB() {
@@ -30,21 +56,40 @@ public class ColorSetting extends Setting<Color> {
     }
 
     public float[] getHSB() {
-        Color c = getValue();
-        return Color.RGBtoHSB(c.getRed(), c.getGreen(), c.getBlue(), null);
+        if (!hsbInitialized) {
+            syncHsbFromColor(getValue());
+        }
+        return hsbCache;
     }
 
     public void setFromHSB(float hue, float saturation, float brightness) {
-        int rgb = Color.HSBtoRGB(hue, saturation, brightness);
-        int r = (rgb >> 16) & 0xFF;
-        int g = (rgb >> 8) & 0xFF;
-        int b = rgb & 0xFF;
-        setValue(new Color(r, g, b, getAlpha()));
+        float h = Math.max(0.0f, Math.min(1.0f, hue));
+        float s = Math.max(0.0f, Math.min(1.0f, saturation));
+        float b = Math.max(0.0f, Math.min(1.0f, brightness));
+        int rgb = Color.HSBtoRGB(h, s, b);
+        Color next = new Color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, getAlpha());
+        super.setValue(next);
+        hsbCache[0] = h;
+        hsbCache[1] = s;
+        hsbCache[2] = b;
+        hsbInitialized = true;
+        this.hexCache = null;
+        this.alphaPctCache = null;
     }
 
     public String getHex() {
-        Color c = getValue();
-        return String.format("#%02X%02X%02X", c.getRed(), c.getGreen(), c.getBlue());
+        if (hexCache == null) {
+            Color c = getValue();
+            hexCache = String.format("#%02X%02X%02X", c.getRed(), c.getGreen(), c.getBlue());
+        }
+        return hexCache;
+    }
+
+    public String getAlphaPercentString() {
+        if (alphaPctCache == null) {
+            alphaPctCache = Math.round((getAlpha() / 255.0f) * 100.0f) + "%";
+        }
+        return alphaPctCache;
     }
 
     public void setFromHex(String hex) {

@@ -4,8 +4,18 @@ import com.mojang.blaze3d.platform.InputConstants;
 import org.lwjgl.glfw.GLFW;
 
 public class KeySetting extends Setting<Integer> {
+    private String keyNameCache = null;
+    private String bracketCache = null;
+
     public KeySetting(String name, String description, int defaultKey) {
         super(name, description, defaultKey);
+    }
+
+    @Override
+    public void setValue(Integer value) {
+        super.setValue(value);
+        this.keyNameCache = null;
+        this.bracketCache = null;
     }
 
     public int getKey() {
@@ -17,7 +27,17 @@ public class KeySetting extends Setting<Integer> {
     }
 
     public String getKeyName() {
-        return getKeyName(getKey());
+        if (keyNameCache == null) {
+            keyNameCache = getKeyName(getKey());
+        }
+        return keyNameCache;
+    }
+
+    public String getBracketKeyName() {
+        if (bracketCache == null) {
+            bracketCache = "[" + getKeyName() + "]";
+        }
+        return bracketCache;
     }
 
     public static String getKeyName(int key) {

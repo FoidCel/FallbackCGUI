@@ -12,8 +12,9 @@ import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix3x2fStack;
 
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class Render2D {
@@ -21,30 +22,82 @@ public class Render2D {
     private static final int WHITE = 0xFFFFFFFF;
     private static final long MAX_CACHE_BYTES = 128L * 1024L * 1024L;
     private static final int MAX_CACHE_ENTRIES = 160;
-    private static final long STALE_NS = 2_000_000_000L;
-    private static final HashMap<Key, Baked> CACHE = new HashMap<>();
+    private static final LinkedHashMap<Key, Baked> CACHE = new LinkedHashMap<>(160, 0.75f, true);
+    private static final ArrayList<Identifier> PENDING_RELEASE = new ArrayList<>();
     private static long cacheBytes = 0L;
     private static int textureCounter = 0;
+    private static float frameGuiScale = 0.0f;
 
-    private static final int GREY_START = 0xFFFFFFFF;
-    private static final int GREY_END = 0xFF9AA4B2;
-
-    private static final int PILL_FILL_A = (0x42 << 24) | (GREY_START & 0x00FFFFFF);
-    private static final int PILL_FILL_B = (0x29 << 24) | (GREY_END & 0x00FFFFFF);
-    private static final int PILL_BORDER_A = (0x8C << 24) | (GREY_START & 0x00FFFFFF);
-    private static final int PILL_BORDER_B = (0x4D << 24) | (GREY_END & 0x00FFFFFF);
-    private static final int BAR_TOP = GREY_START;
-    private static final int BAR_BOT = GREY_END;
     private static final int PILL_HIGHLIGHT = 0x1AFFFFFF;
     private static final float PILL_BORDER_PHYS = 1.5f;
 
-    private record Key(int w, int h, int r100, int t100, int fa, int fb, int ba, int bb, boolean vertical) {}
+    private static final class Key {
+        int w, h, r100, t100, fa, fb, ba, bb;
+        boolean vertical;
+        byte kind;
+        int hash;
+
+        Key() {}
+
+        Key(Key src) {
+            this.w = src.w;
+            this.h = src.h;
+            this.r100 = src.r100;
+            this.t100 = src.t100;
+            this.fa = src.fa;
+            this.fb = src.fb;
+            this.ba = src.ba;
+            this.bb = src.bb;
+            this.vertical = src.vertical;
+            this.kind = src.kind;
+            this.hash = src.hash;
+        }
+
+        void set(int w, int h, int r100, int t100, int fa, int fb, int ba, int bb, boolean vertical, byte kind) {
+            this.w = w;
+            this.h = h;
+            this.r100 = r100;
+            this.t100 = t100;
+            this.fa = fa;
+            this.fb = fb;
+            this.ba = ba;
+            this.bb = bb;
+            this.vertical = vertical;
+            this.kind = kind;
+            int h0 = w;
+            h0 = 31 * h0 + h;
+            h0 = 31 * h0 + r100;
+            h0 = 31 * h0 + t100;
+            h0 = 31 * h0 + fa;
+            h0 = 31 * h0 + fb;
+            h0 = 31 * h0 + ba;
+            h0 = 31 * h0 + bb;
+            h0 = 31 * h0 + (vertical ? 1 : 0);
+            h0 = 31 * h0 + kind;
+            this.hash = h0;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) return true;
+            if (!(obj instanceof Key o)) return false;
+            return w == o.w && h == o.h && r100 == o.r100 && t100 == o.t100
+                && fa == o.fa && fb == o.fb && ba == o.ba && bb == o.bb
+                && vertical == o.vertical && kind == o.kind;
+        }
+    }
+
+    private static final Key LOOKUP = new Key();
 
     private static final class Baked extends DynamicTexture {
         final Identifier id;
         final int width;
         final int height;
-        long lastUsed;
 
         Baked(Identifier id, NativeImage image) {
             super(() -> "fallback_sdf", image);
@@ -55,7 +108,21 @@ public class Render2D {
         }
     }
 
+    public static void beginFrame() {
+        Minecraft mc = Minecraft.getInstance();
+        float s = (mc != null && mc.getWindow() != null) ? (float) mc.getWindow().getGuiScale() : 2.0f;
+        frameGuiScale = s <= 0.0f ? 1.0f : s;
+        if (!PENDING_RELEASE.isEmpty() && mc != null && mc.getTextureManager() != null) {
+            TextureManager tm = mc.getTextureManager();
+            for (int i = 0, n = PENDING_RELEASE.size(); i < n; i++) {
+                tm.release(PENDING_RELEASE.get(i));
+            }
+            PENDING_RELEASE.clear();
+        }
+    }
+
     private static float guiScale() {
+        if (frameGuiScale > 0.0f) return frameGuiScale;
         Minecraft mc = Minecraft.getInstance();
         float s = (mc != null && mc.getWindow() != null) ? (float) mc.getWindow().getGuiScale() : 2.0f;
         return s <= 0.0f ? 1.0f : s;
@@ -93,13 +160,18 @@ public class Render2D {
         float ex = hw - rr;
         float ey = hh - rr;
         boolean hasBorder = t > 0.0f && (alphaOf(ba) > 0 || alphaOf(bb) > 0);
-        int n = vertical ? h : w;
-        int[] colF = new int[n];
-        int[] colB = new int[n];
-        for (int i = 0; i < n; i++) {
-            float u = (i + 0.5f) / n;
-            colF[i] = lerpArgb(fa, fb, u);
-            colB[i] = lerpArgb(ba, bb, u);
+        boolean solid = (fa == fb) && (ba == bb);
+        int[] colF = null;
+        int[] colB = null;
+        if (!solid) {
+            int n = vertical ? h : w;
+            colF = new int[n];
+            colB = new int[n];
+            for (int i = 0; i < n; i++) {
+                float u = (i + 0.5f) / n;
+                colF[i] = lerpArgb(fa, fb, u);
+                colB[i] = lerpArgb(ba, bb, u);
+            }
         }
         for (int y = 0; y < h; y++) {
             float qy = Math.abs(y + 0.5f - hh) - ey;
@@ -109,9 +181,8 @@ public class Render2D {
                     ? (float) Math.sqrt(qx * qx + qy * qy) - rr
                     : Math.max(qx, qy) - rr;
                 float outer = clamp01(0.5f - d);
-                int idx = vertical ? y : x;
-                int f = colF[idx];
-                int b = colB[idx];
+                int f = solid ? fa : colF[vertical ? y : x];
+                int b = solid ? ba : colB[vertical ? y : x];
                 int px;
                 if (hasBorder ? d <= -t - 0.5f : d <= -0.5f) {
                     px = f;
@@ -142,33 +213,14 @@ public class Render2D {
         return image;
     }
 
-    private static void evictStale(long now) {
+    private static void evictIfNeeded() {
         if (cacheBytes < MAX_CACHE_BYTES && CACHE.size() < MAX_CACHE_ENTRIES) return;
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null) return;
-        TextureManager tm = mc.getTextureManager();
-        if (tm == null) return;
         Iterator<Map.Entry<Key, Baked>> it = CACHE.entrySet().iterator();
-        while (it.hasNext()) {
+        while (it.hasNext() && (CACHE.size() >= MAX_CACHE_ENTRIES || cacheBytes >= MAX_CACHE_BYTES)) {
             Baked b = it.next().getValue();
-            if (now - b.lastUsed > STALE_NS) {
-                tm.release(b.id);
-                cacheBytes -= (long) b.width * b.height * 4L;
-                it.remove();
-            }
-        }
-        while ((CACHE.size() >= MAX_CACHE_ENTRIES || cacheBytes >= MAX_CACHE_BYTES) && !CACHE.isEmpty()) {
-            Map.Entry<Key, Baked> oldest = null;
-            for (Map.Entry<Key, Baked> e : CACHE.entrySet()) {
-                if (oldest == null || e.getValue().lastUsed < oldest.getValue().lastUsed) {
-                    oldest = e;
-                }
-            }
-            if (oldest == null) break;
-            Baked b = oldest.getValue();
-            tm.release(b.id);
+            PENDING_RELEASE.add(b.id);
             cacheBytes -= (long) b.width * b.height * 4L;
-            CACHE.remove(oldest.getKey());
+            it.remove();
         }
     }
 
@@ -185,11 +237,10 @@ public class Render2D {
     }
 
     private static Baked obtain(int w, int h, float rPhys, float tPhys, int fa, int fb, int ba, int bb, boolean vertical) {
-        Key key = new Key(w, h, Math.round(rPhys * 100.0f), Math.round(tPhys * 100.0f), fa, fb, ba, bb, vertical);
-        long now = System.nanoTime();
-        Baked baked = CACHE.get(key);
+        LOOKUP.set(w, h, Math.round(rPhys * 100.0f), Math.round(tPhys * 100.0f), fa, fb, ba, bb, vertical, (byte) 0);
+        Baked baked = CACHE.get(LOOKUP);
         if (baked == null) {
-            evictStale(now);
+            evictIfNeeded();
             NativeImage image = bakeImage(w, h, rPhys, tPhys, fa, fb, ba, bb, vertical);
             Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
             baked = new Baked(id, image);
@@ -197,10 +248,9 @@ public class Render2D {
             if (mc != null && mc.getTextureManager() != null) {
                 mc.getTextureManager().register(id, baked);
             }
-            CACHE.put(key, baked);
+            CACHE.put(new Key(LOOKUP), baked);
             cacheBytes += (long) w * h * 4L;
         }
-        baked.lastUsed = now;
         return baked;
     }
 
@@ -239,11 +289,14 @@ public class Render2D {
     }
 
     public static void drawBorderedRect(GuiGraphicsExtractor extractor, int x, int y, int width, int height, int borderWidth, int fillColor, int borderColor) {
+        if (width <= 0 || height <= 0) return;
+        int bw = Math.max(0, Math.min(borderWidth, Math.min(width, height) / 2));
         drawRect(extractor, x, y, width, height, fillColor);
-        drawRect(extractor, x, y, width, borderWidth, borderColor);
-        drawRect(extractor, x, y + height - borderWidth, width, borderWidth, borderColor);
-        drawRect(extractor, x, y + borderWidth, borderWidth, height - borderWidth * 2, borderColor);
-        drawRect(extractor, x + width - borderWidth, y + borderWidth, borderWidth, height - borderWidth * 2, borderColor);
+        if (bw == 0) return;
+        drawRect(extractor, x, y, width, bw, borderColor);
+        drawRect(extractor, x, y + height - bw, width, bw, borderColor);
+        drawRect(extractor, x, y + bw, bw, height - bw * 2, borderColor);
+        drawRect(extractor, x + width - bw, y + bw, bw, height - bw * 2, borderColor);
     }
 
     public static void drawGradientRect(GuiGraphicsExtractor extractor, int x, int y, int w, int h, int topColor, int bottomColor) {
@@ -256,11 +309,61 @@ public class Render2D {
     }
 
     public static void drawRoundedRectWithBorder(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int fillColor, int borderColor, float borderThickness) {
+        drawRoundedRectWithBorder(extractor, x, y, w, h, r, fillColor, borderColor, borderThickness, 1.0f);
+    }
+
+    public static void drawRoundedRectWithBorder(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int fillColor, int borderColor, float borderThickness, float alphaMul) {
         if (borderThickness <= 0.0f || alphaOf(borderColor) == 0) {
-            drawRoundedRect(extractor, x, y, w, h, r, fillColor);
+            drawRoundedRect(extractor, x, y, w, h, r, alphaMul >= 0.999f ? fillColor : applyAlpha(fillColor, alphaMul));
             return;
         }
-        drawNormalized(extractor, x, y, w, h, r, fillColor, fillColor, borderColor, borderColor, borderThickness * guiScale(), false, 1.0f);
+        drawNormalized(extractor, x, y, w, h, r, fillColor, fillColor, borderColor, borderColor, borderThickness * guiScale(), false, alphaMul);
+    }
+
+    public static void drawHueBar(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, float alphaMul) {
+        if (w <= 0.0f || h <= 0.0f || alphaMul <= 0.01f) return;
+        float gs = guiScale();
+        int tw = Math.max(2, (int) Math.round(w * gs));
+        int th = Math.max(1, (int) Math.round(h * gs));
+        float rPhys = Math.min((float) Math.round(r * gs), Math.min(tw, th) * 0.5f);
+        LOOKUP.set(tw, th, Math.round(rPhys * 100.0f), 0, WHITE, WHITE, 0, 0, false, (byte) 3);
+        Baked baked = CACHE.get(LOOKUP);
+        if (baked == null) {
+            evictIfNeeded();
+            NativeImage image = new NativeImage(tw, th, false);
+            float hw = tw * 0.5f;
+            float hh = th * 0.5f;
+            float rr = Math.min(rPhys, Math.min(hw, hh));
+            float ex = hw - rr;
+            float ey = hh - rr;
+            int[] cols = new int[tw];
+            for (int px = 0; px < tw; px++) {
+                float hue = (float) px / (float) Math.max(1, tw - 1);
+                cols[px] = java.awt.Color.HSBtoRGB(hue, 1.0f, 1.0f);
+            }
+            for (int py = 0; py < th; py++) {
+                float qy = Math.abs(py + 0.5f - hh) - ey;
+                for (int px = 0; px < tw; px++) {
+                    float qx = Math.abs(px + 0.5f - hw) - ex;
+                    float d = (qx > 0.0f && qy > 0.0f)
+                        ? (float) Math.sqrt(qx * qx + qy * qy) - rr
+                        : Math.max(qx, qy) - rr;
+                    float outer = clamp01(0.5f - d);
+                    int a = Math.round(255.0f * outer);
+                    image.setPixel(px, py, (a << 24) | (cols[px] & 0x00FFFFFF));
+                }
+            }
+            Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
+            baked = new Baked(id, image);
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getTextureManager() != null) {
+                mc.getTextureManager().register(id, baked);
+            }
+            CACHE.put(new Key(LOOKUP), baked);
+            cacheBytes += (long) tw * th * 4L;
+        }
+        int tintA = Math.max(0, Math.min(255, Math.round(255.0f * alphaMul)));
+        blitBaked(extractor, baked, x, y, w, h, (tintA << 24) | 0x00FFFFFF);
     }
 
     public static void drawRoundedGradientRect(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int fillA, int fillB, int borderA, int borderB, float borderThicknessPhys, boolean vertical) {
@@ -277,6 +380,66 @@ public class Render2D {
 
     public static void drawRoundedGradientBorder(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int topColor, int bottomColor, int borderColor, float borderThickness) {
         drawRoundedGradientRect(extractor, x, y, w, h, r, topColor, bottomColor, borderColor, borderColor, borderThickness * guiScale(), true);
+    }
+
+    private static NativeImage bakeGradientCircle(int d, float rPhys, int c0, int c1, int c2) {
+        NativeImage image = new NativeImage(d, d, false);
+        float c = d * 0.5f;
+        float invSpan = (rPhys > 0.0f) ? 1.0f / (2.0f * rPhys) : 0.0f;
+
+        for (int y = 0; y < d; y++) {
+            float dy = (y + 0.5f) - c;
+            for (int x = 0; x < d; x++) {
+                float dx = (x + 0.5f) - c;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy) - rPhys;
+                float outer = clamp01(0.5f - dist);
+                if (outer <= 0.0f) {
+                    image.setPixel(x, y, 0);
+                    continue;
+                }
+                // Smooth diagonal projection [-r, +r] -> [0, 1]
+                float u = clamp01(((dx + dy) * 0.70710678f + rPhys) * invSpan);
+                int col = (u < 0.5f)
+                    ? lerpArgb(c0, c1, u * 2.0f)
+                    : lerpArgb(c1, c2, (u - 0.5f) * 2.0f);
+                int a = Math.round(alphaOf(col) * outer);
+                image.setPixel(x, y, (a << 24) | (col & 0x00FFFFFF));
+            }
+        }
+        return image;
+    }
+
+    public static void drawThemeGradientCircle(GuiGraphicsExtractor extractor, float centerX, float centerY, float radius, float time, int c0, int c1, int c2) {
+        if (radius <= 0.0f) return;
+        float gs = guiScale();
+        int diam = (int) Math.ceil(radius * 2.0f * gs);
+        int d = Math.max(8, ((diam + 3) / 4) * 4);
+        float rPhys = d * 0.5f - 1.0f;
+        float quad = radius * 2.0f * d / (d - 2.0f);
+
+        LOOKUP.set(d, d, Math.round(rPhys * 100.0f), 0, c0, c1, c2, 0, false, (byte) 2);
+        Baked baked = CACHE.get(LOOKUP);
+        if (baked == null) {
+            evictIfNeeded();
+            NativeImage img = bakeGradientCircle(d, rPhys, c0, c1, c2);
+            Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
+            baked = new Baked(id, img);
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getTextureManager() != null) {
+                mc.getTextureManager().register(id, baked);
+            }
+            CACHE.put(new Key(LOOKUP), baked);
+            cacheBytes += (long) d * d * 4L;
+        }
+
+        float angle = time * 1.1f;
+        Matrix3x2fStack pose = extractor.pose();
+        pose.pushMatrix();
+        pose.translate(centerX, centerY);
+        pose.rotate(angle);
+        pose.scale(quad / baked.width, quad / baked.height);
+        extractor.blit(RenderPipelines.GUI_TEXTURED, baked.id, -baked.width / 2, -baked.height / 2, 0.0f, 0.0f, baked.width, baked.height, baked.width, baked.height, WHITE);
+        pose.popMatrix();
     }
 
     public static void drawCircleSdf(GuiGraphicsExtractor extractor, float centerX, float centerY, float radius, int color) {
@@ -329,7 +492,7 @@ public class Render2D {
     }
 
     public static void drawPill(GuiGraphicsExtractor extractor, float x, float y, float w, float h, int color) {
-        drawRoundedRect(extractor, x, y, w, h, h / 2.0f, color);
+        drawRoundedRect(extractor, x, y, w, h, h * 0.5f, color);
     }
 
     public static double animate(double target, double current, double speed) {
@@ -338,19 +501,24 @@ public class Render2D {
 
     public static float easeOutCubic(float t) {
         t = Math.max(0.0f, Math.min(1.0f, t));
-        return (float) (1.0 - Math.pow(1.0 - t, 3));
+        float u = 1.0f - t;
+        return 1.0f - u * u * u;
     }
 
     public static float easeOutQuart(float t) {
         t = Math.max(0.0f, Math.min(1.0f, t));
-        return (float) (1.0 - Math.pow(1.0 - t, 4));
+        float u = 1.0f - t;
+        float u2 = u * u;
+        return 1.0f - u2 * u2;
     }
 
     public static float easeOutBack(float t) {
         t = Math.max(0.0f, Math.min(1.0f, t));
         float c1 = 1.70158f;
         float c3 = c1 + 1.0f;
-        return 1.0f + c3 * (float) Math.pow(t - 1.0f, 3) + c1 * (float) Math.pow(t - 1.0f, 2);
+        float u = t - 1.0f;
+        float u2 = u * u;
+        return 1.0f + c3 * u2 * u + c1 * u2;
     }
 
     public static int interpolateColor(int c1, int c2, float fraction) {
@@ -384,36 +552,15 @@ public class Render2D {
         return t * t * (3.0f - 2.0f * t);
     }
 
-    public static void drawChevron(GuiGraphicsExtractor extractor, float cx, float cy, float s, float thickness, int color) {
-        Minecraft mc = Minecraft.getInstance();
-        float guiScale = (mc != null && mc.getWindow() != null) ? (float) mc.getWindow().getGuiScale() : 2.0f;
-        if (guiScale <= 0.0f) guiScale = 1.0f;
-
-        float pcx = cx * guiScale;
-        float pcy = cy * guiScale;
-        float ps = s * guiScale;
-        float pth = thickness * guiScale;
+    private static NativeImage bakeChevronImage(int w, int h, float cx, float cy, float ps, float pth) {
+        NativeImage image = new NativeImage(w, h, false);
         float halfTh = pth * 0.5f;
-
-        float p1x = pcx - ps;
-        float p1y = pcy - 1.4f * ps;
-        float tipx = pcx + ps;
-        float tipy = pcy;
-        float p3x = pcx - ps;
-        float p3y = pcy + 1.4f * ps;
-
-        int minX = (int) Math.floor(pcx - ps - halfTh - 2.0f);
-        int maxX = (int) Math.ceil(pcx + ps + halfTh + 2.0f);
-        int minY = (int) Math.floor(pcy - 1.4f * ps - halfTh - 2.0f);
-        int maxY = (int) Math.ceil(pcy + 1.4f * ps + halfTh + 2.0f);
-
-        int baseA = (color >>> 24) & 0xFF;
-        int baseRGB = color & 0x00FFFFFF;
-        if (baseA <= 0) return;
-
-        Matrix3x2fStack pose = extractor.pose();
-        pose.pushMatrix();
-        pose.scale(1.0f / guiScale, 1.0f / guiScale);
+        float p1x = cx - ps;
+        float p1y = cy - 1.4f * ps;
+        float tipx = cx + ps;
+        float tipy = cy;
+        float p3x = cx - ps;
+        float p3y = cy + 1.4f * ps;
 
         float ba1x = tipx - p1x;
         float ba1y = tipy - p1y;
@@ -423,13 +570,9 @@ public class Render2D {
         float ba2y = p3y - tipy;
         float ba2LenSq = ba2x * ba2x + ba2y * ba2y;
 
-        for (int y = minY; y <= maxY; y++) {
+        for (int y = 0; y < h; y++) {
             float py = y + 0.5f;
-            int runStart = -1;
-            int runEnd = -1;
-            int runColor = 0;
-
-            for (int x = minX; x <= maxX; x++) {
+            for (int x = 0; x < w; x++) {
                 float px = x + 0.5f;
 
                 float pa1x = px - p1x;
@@ -448,27 +591,41 @@ public class Render2D {
 
                 float d = Math.min(d1, d2) - halfTh;
                 float cov = Math.max(0.0f, Math.min(1.0f, 0.5f - d));
-                int alpha = (cov > 0.0f) ? Math.round(baseA * cov) : 0;
-                int curColor = (alpha > 0) ? ((alpha << 24) | baseRGB) : 0;
-
-                if (curColor == runColor && x == runEnd && curColor != 0) {
-                    runEnd = x + 1;
-                } else {
-                    if (runColor != 0 && runStart != -1) {
-                        extractor.fill(runStart, y, runEnd, y + 1, runColor);
-                    }
-                    runStart = (curColor != 0) ? x : -1;
-                    runEnd = (curColor != 0) ? (x + 1) : -1;
-                    runColor = curColor;
-                }
-            }
-
-            if (runColor != 0 && runStart != -1) {
-                extractor.fill(runStart, y, runEnd, y + 1, runColor);
+                int alpha = Math.round(255.0f * cov);
+                image.setPixel(x, y, (alpha << 24) | 0x00FFFFFF);
             }
         }
+        return image;
+    }
 
-        pose.popMatrix();
+    public static void drawChevron(GuiGraphicsExtractor extractor, float cx, float cy, float s, float thickness, int color) {
+        if (alphaOf(color) <= 0 || s <= 0.0f) return;
+        float gs = guiScale();
+        float ps = s * gs;
+        float pth = thickness * gs;
+        float halfTh = pth * 0.5f;
+        int halfW = (int) Math.ceil(ps + halfTh + 2.0f);
+        int halfH = (int) Math.ceil(1.4f * ps + halfTh + 2.0f);
+        int w = Math.max(4, halfW * 2);
+        int h = Math.max(4, halfH * 2);
+
+        LOOKUP.set(w, h, Math.round(ps * 100.0f), Math.round(pth * 100.0f), WHITE, WHITE, 0, 0, false, (byte) 1);
+        Baked baked = CACHE.get(LOOKUP);
+        if (baked == null) {
+            evictIfNeeded();
+            NativeImage img = bakeChevronImage(w, h, w * 0.5f, h * 0.5f, ps, pth);
+            Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
+            baked = new Baked(id, img);
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getTextureManager() != null) {
+                mc.getTextureManager().register(id, baked);
+            }
+            CACHE.put(new Key(LOOKUP), baked);
+            cacheBytes += (long) w * h * 4L;
+        }
+        float lw = w / gs;
+        float lh = h / gs;
+        blitBaked(extractor, baked, cx - lw * 0.5f, cy - lh * 0.5f, lw, lh, color);
     }
 }
 

@@ -1,6 +1,5 @@
 plugins {
     id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
-    id 'maven-publish'
 }
 
 version = project.mod_version
@@ -56,5 +55,6 @@ java {
 }
 
 jar {
-    archiveFileName = "fallbackcgui.jar"
+    archiveBaseName = project.archives_base_name
+    archiveVersion = project.mod_version
 }

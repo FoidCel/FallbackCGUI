@@ -51,11 +51,11 @@ public abstract class Setting<T> {
     }
 
     public boolean isVisible() {
-        return visibility.get();
+        return visibility != null && Boolean.TRUE.equals(visibility.get());
     }
 
     public Setting<T> visibleWhen(Supplier<Boolean> visibility) {
-        this.visibility = visibility;
+        this.visibility = (visibility != null) ? visibility : () -> true;
         return this;
     }
 }

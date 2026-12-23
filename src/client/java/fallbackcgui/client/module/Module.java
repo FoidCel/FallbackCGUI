@@ -4,6 +4,7 @@ import fallbackcgui.client.module.settings.Setting;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public abstract class Module {
@@ -47,7 +48,9 @@ public abstract class Module {
         if (this.enabled == enabled) return;
         this.enabled = enabled;
 
-        fallbackcgui.client.utils.SoundUtil.playToggleSound(this.enabled);
+        if (notify) {
+            fallbackcgui.client.utils.SoundUtil.playToggleSound(this.enabled);
+        }
 
         if (this.enabled) {
             onEnable();
@@ -93,7 +96,7 @@ public abstract class Module {
     }
 
     public List<Setting<?>> getSettings() {
-        return settings;
+        return Collections.unmodifiableList(settings);
     }
 
     protected void onEnable() {}

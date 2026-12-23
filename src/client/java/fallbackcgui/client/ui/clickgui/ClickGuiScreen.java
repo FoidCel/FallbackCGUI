@@ -25,6 +25,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -110,11 +111,53 @@ public class ClickGuiScreen extends Screen {
     private final Spring catSpring = new Spring();
     private final Spring modSpring = new Spring();
     private double catVis = 0.0, modVis = 0.0;
+    private static final class AnimState {
+        float hover;
+        float enable;
+        AnimState(float hover, float enable) {
+            this.hover = hover;
+            this.enable = enable;
+        }
+    }
+
+    private static final class StyledEntry {
+        final Component comp;
+        int width = -1;
+        StyledEntry(Component comp) {
+            this.comp = comp;
+        }
+    }
+
+    private static final Component[] ASCII_CHARS = new Component[128];
+    private static final int[] ASCII_WIDTHS = new int[128];
+    private static boolean asciiWidthsInit = false;
+    private static final LinkedHashMap<String, StyledEntry> STYLED_CACHE = new LinkedHashMap<>(512, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, StyledEntry> eldest) {
+            return size() > 512;
+        }
+    };
+
+    static {
+        for (int i = 0; i < 128; i++) {
+            ASCII_CHARS[i] = Component.literal(String.valueOf((char) i)).setStyle(FONT_STYLE);
+        }
+    }
+
     private float[] catHover = new float[Category.values().length];
-    private final Map<Module, Float> modHoverMap = new IdentityHashMap<>();
-    private final Map<Module, Float> modEnableMap = new IdentityHashMap<>();
+    private final Map<Module, AnimState> modAnimMap = new IdentityHashMap<>();
+    private final List<Module> filteredCache = new ArrayList<>();
+    private Category cachedFilterCat = null;
+    private String cachedFilterStr = null;
+    private int cachedModuleCount = -1;
+    private int lastThemeIndex = -1;
+    private float frameTime = 0.0f;
+    private float frameDecay20 = 0.25f;
 
     private boolean showingThemes = false;
+    private boolean leftPaneHidden = false;
+    private double leftPaneVis = 1.0;
+    private long lastHeaderClickTime = 0L;
     private float themeTabHover = 0.0f;
     private double themeScroll = 0.0;
     private double targetThemeScroll = 0.0;
@@ -159,6 +202,9 @@ public class ClickGuiScreen extends Screen {
     private static final float FADE_SLIDE = 10.0f;
 
     private void updateThemeColors() {
+        int idx = ThemeManager.INSTANCE.getActiveIndex();
+        if (idx == lastThemeIndex) return;
+        lastThemeIndex = idx;
         Theme theme = ThemeManager.INSTANCE.getActiveTheme();
         GREY_START = theme.accent();
         GREY_END = theme.secondary();
@@ -182,6 +228,7 @@ public class ClickGuiScreen extends Screen {
 
     public ClickGuiScreen() {
         super(Component.literal("ClickGuiScreen"));
+        updateThemeColors();
     }
 
     public boolean isBindingOrEditing() {
@@ -200,6 +247,7 @@ public class ClickGuiScreen extends Screen {
     }
 
     private void clearTransientState() {
+        lastHeaderClickTime = 0L;
         KeySetting prevKey = bindingKeySetting;
         StringSetting prevStr = editingStringSetting;
         bindingModule = null;
@@ -212,6 +260,7 @@ public class ClickGuiScreen extends Screen {
         draggingColorBar = 0;
         resetConfirmModule = null;
         resetConfirmTime = 0;
+        lastHeaderClickTime = 0L;
     }
 
     @Override
@@ -223,7 +272,6 @@ public class ClickGuiScreen extends Screen {
     @Override
     public void removed() {
         clearTransientState();
-        Render2D.clearBakedCache();
         super.removed();
     }
 
@@ -241,52 +289,104 @@ public class ClickGuiScreen extends Screen {
     public void extractBackground(GuiGraphicsExtractor extractor, int mouseX, int mouseY, float delta) {
     }
 
+    @Override
+    protected void init() {
+        super.init();
+        updateLayout();
+    }
+
+    private void updateLayout() {
+        int totalH = 300;
+        int leftW = 140;
+        int centerW = 270;
+        int rightW = 230;
+        double leftSlotW = (leftW + 14) * leftPaneVis;
+        double maxLayoutW = leftSlotW + centerW + 14 + rightW;
+        double startX = Math.max(6.0, (this.width - maxLayoutW) / 2.0);
+        int baseY = Math.max(50, (this.height - totalH) / 2 + 18);
+        leftX = startX - (1.0 - leftPaneVis) * 16.0;
+        leftY = baseY;
+        centerX = startX + leftSlotW;
+        centerY = baseY;
+        rightX = centerX + centerW + 14;
+        rightY = baseY;
+    }
+
+    private StyledEntry styledEntry(String text) {
+        String safe = text != null ? text : "";
+        StyledEntry entry = STYLED_CACHE.get(safe);
+        if (entry == null) {
+            entry = new StyledEntry(Component.literal(safe).setStyle(FONT_STYLE));
+            STYLED_CACHE.put(safe, entry);
+        }
+        return entry;
+    }
+
     private Component styled(String text) {
-        return Component.literal(text).setStyle(FONT_STYLE);
+        return styledEntry(text).comp;
+    }
+
+    private int styledWidth(String text) {
+        StyledEntry entry = styledEntry(text);
+        if (entry.width < 0 && this.font != null) {
+            entry.width = this.font.width(entry.comp);
+        }
+        return Math.max(0, entry.width);
     }
 
     private Component styledBold(String text) {
-        return Component.literal(text).setStyle(FONT_STYLE_BOLD);
+        return styled(text);
     }
 
     private void drawGradientText(GuiGraphicsExtractor extractor, String text, int startX, int y, int color1, int color2, float time, float speed, float charDelay, boolean bold) {
-        MutableComponent root = Component.empty();
-        for (int i = 0; i < text.length(); i++) {
+        if (text == null || text.isEmpty()) return;
+        if (!asciiWidthsInit && this.font != null) {
+            for (int i = 0; i < 128; i++) {
+                ASCII_WIDTHS[i] = this.font.width(ASCII_CHARS[i]);
+            }
+            asciiWidthsInit = true;
+        }
+        int curX = startX;
+        for (int i = 0, len = text.length(); i < len; i++) {
             char c = text.charAt(i);
-            String chStr = String.valueOf(c);
             float phase = time * speed - i * charDelay;
             float frac = (float) (Math.sin(phase) + 1.0) * 0.5f;
             int chCol = Render2D.interpolateColor(color1, color2, frac);
-
-            Style style = (bold ? FONT_STYLE_BOLD : FONT_STYLE).withColor(chCol);
-            root.append(Component.literal(chStr).setStyle(style));
+            if (c < 128) {
+                extractor.text(this.font, ASCII_CHARS[c], curX, y, chCol, false);
+                curX += ASCII_WIDTHS[c];
+            } else {
+                Component chComp = styled(String.valueOf(c));
+                extractor.text(this.font, chComp, curX, y, chCol, false);
+                curX += this.font.width(chComp);
+            }
         }
-        extractor.text(this.font, root, startX, y, 0xFFFFFFFF, false);
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor extractor, int mouseX, int mouseY, float delta) {
         if (this.font == null) return;
+        Render2D.beginFrame();
+        updateThemeColors();
         long now = System.nanoTime();
         if (lastNanos == 0) lastNanos = now;
         double dt = Math.max(0.0, Math.min(0.05, (now - lastNanos) / 1_000_000_000.0));
         lastNanos = now;
         frameDt = dt;
+        frameTime = (float) ((now - START_NANOS) / 1_000_000_000.0);
+        frameDecay20 = (float) (1.0 - Math.exp(-20.0 * dt));
 
         int totalH = 300;
         int leftW = 140;
         int centerW = 270;
         int rightW = 230;
-
-        int maxLayoutW = leftW + 14 + centerW + 14 + rightW;
-        int startX = (this.width - maxLayoutW) / 2;
-        int baseY = (this.height - totalH) / 2 + 18;
-        leftX = startX;
-        leftY = baseY;
-        centerX = leftX + leftW + 14;
-        centerY = baseY;
-        rightX = centerX + centerW + 14;
-        rightY = baseY;
+        double targetLeftVis = leftPaneHidden ? 0.0 : 1.0;
+        if (Math.abs(targetLeftVis - leftPaneVis) > 1e-4) {
+            leftPaneVis += (targetLeftVis - leftPaneVis) * frameDecay20;
+        } else {
+            leftPaneVis = targetLeftVis;
+        }
+        updateLayout();
 
         double targetDrawer = (expandedModule != null) ? 1.0 : 0.0;
         double wSpring = (expandedModule != null) ? 18.0 : 24.0;
@@ -318,6 +418,8 @@ public class ClickGuiScreen extends Screen {
                 drawerModule = expandedModule;
                 contentProgress = 0.0;
                 contentVelocity = 0.0;
+                rightScroll = 0.0;
+                targetRightScroll = 0.0;
             }
         } else if (drawerProgress <= 0.0005) {
             drawerModule = null;
@@ -327,23 +429,40 @@ public class ClickGuiScreen extends Screen {
         float paneX = (float) (rightX - FADE_SLIDE * (1.0f - pClamped));
         float paneY = (float) rightY;
 
-        updateThemeColors();
-
         renderDynamicIsland(extractor, mouseX, mouseY);
 
         if (showingThemes) {
             renderThemesPage(extractor, (int) centerX, (int) centerY, centerW + rightW + 14, totalH, mouseX, mouseY);
-            renderLeftCategoryPane(extractor, (int) leftX, (int) leftY, leftW, totalH, mouseX, mouseY);
+            renderLeftPaneClipped(extractor, leftW, totalH, mouseX, mouseY);
         } else {
             if (drawerProgress > 0.0005 || expandedModule != null) {
                 renderRightSettingsPane(extractor, paneX, paneY, rightW, totalH, (int) centerX + centerW, mouseX, mouseY);
             }
 
             renderCenterModulePane(extractor, (int) centerX, (int) centerY, centerW, totalH, mouseX, mouseY);
-            renderLeftCategoryPane(extractor, (int) leftX, (int) leftY, leftW, totalH, mouseX, mouseY);
+            renderLeftPaneClipped(extractor, leftW, totalH, mouseX, mouseY);
         }
 
         super.extractRenderState(extractor, mouseX, mouseY, delta);
+    }
+
+    private void renderLeftPaneClipped(GuiGraphicsExtractor extractor, int leftW, int totalH, int mouseX, int mouseY) {
+        if (leftPaneVis <= 0.02) return;
+        if (leftPaneVis < 0.999) {
+            int clipX1 = Math.max(0, (int) Math.floor(leftX));
+            int clipY1 = Math.max(0, (int) leftY - 2);
+            int clipX2 = Math.max(clipX1 + 1, (int) Math.floor(centerX) - 10);
+            int clipY2 = Math.max(clipY1 + 1, (int) leftY + totalH + 2);
+            if (clipX2 <= clipX1 + 1) return;
+            extractor.enableScissor(clipX1, clipY1, clipX2, clipY2);
+            try {
+                renderLeftCategoryPane(extractor, (int) Math.round(leftX), (int) leftY, leftW, totalH, mouseX, mouseY);
+            } finally {
+                extractor.disableScissor();
+            }
+        } else {
+            renderLeftCategoryPane(extractor, (int) Math.round(leftX), (int) leftY, leftW, totalH, mouseX, mouseY);
+        }
     }
 
     private void renderDynamicIsland(GuiGraphicsExtractor extractor, int mouseX, int mouseY) {
@@ -351,7 +470,7 @@ public class ClickGuiScreen extends Screen {
         float speed = 3.0f;
         float charDelay = 0.35f;
 
-        int searchW = this.font != null ? this.font.width(styledBold("Search")) : 42;
+        int searchW = styledWidth("Search");
         if (searchFocused || !searchFilter.isEmpty()) {
             if (!searchFilter.isEmpty()) {
                 String fullText = searchFilter + (searchFocused ? "_" : "");
@@ -365,6 +484,9 @@ public class ClickGuiScreen extends Screen {
         }
 
         islandWidth = Render2D.animate(targetIslandWidth, islandWidth, 0.45);
+        if (Math.abs(targetIslandWidth - islandWidth) < 0.5) {
+            islandWidth = targetIslandWidth;
+        }
 
         int iw = (int) Math.round(islandWidth);
         int ix = (this.width - iw) / 2;
@@ -428,7 +550,7 @@ public class ClickGuiScreen extends Screen {
         double catVisTarget = (!showingThemes && searchFilter.isEmpty()) ? 1.0 : 0.0;
         catVis += (catVisTarget - catVis) * (1.0 - Math.exp(-18.0 * frameDt));
         if (!showingThemes && catVis > 0.01) {
-            Render2D.drawSelectionPill(extractor, x + 10, startY + (float) catSpring.pos, w - 20, 30, 8.0f, (float) catVis);
+            Render2D.drawSelectionPill(extractor, x + 10, startY + (float) catSpring.pos, w - 20, 30, 8.0f, (float) catVis, false);
         }
 
         if (catHover.length < cats.length) {
@@ -437,7 +559,7 @@ public class ClickGuiScreen extends Screen {
         int catY = startY;
         for (int idx = 0; idx < cats.length; idx++) {
             Category cat = cats[idx];
-            boolean isHovered = mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= catY && mouseY <= catY + 30;
+            boolean isHovered = !leftPaneHidden && leftPaneVis > 0.95 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= catY && mouseY <= catY + 30;
 
             float sel = (!showingThemes ? Render2D.smoothstep((float) Math.max(0, 1.0 - Math.abs(catSpring.pos - idx * 36.0) / 36.0)) * (float) catVis : 0.0f);
 
@@ -465,11 +587,11 @@ public class ClickGuiScreen extends Screen {
         }
 
         int themeY = y + h - 42;
-        boolean isThemeHovered = mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= themeY && mouseY <= themeY + 30;
+        boolean isThemeHovered = !leftPaneHidden && leftPaneVis > 0.95 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= themeY && mouseY <= themeY + 30;
         themeTabHover += ((isThemeHovered ? 1.0f : 0.0f) - themeTabHover) * (float) (1.0 - Math.exp(-20.0 * frameDt));
 
         if (showingThemes) {
-            Render2D.drawSelectionPill(extractor, x + 10, themeY, w - 20, 30, 8.0f, 1.0f);
+            Render2D.drawSelectionPill(extractor, x + 10, themeY, w - 20, 30, 8.0f, 1.0f, false);
         } else if (themeTabHover > 0.02f) {
             Render2D.drawRoundedRect(extractor, x + 10, themeY, w - 20, 30, 8.0f, applyAlpha(HOVER_WASH, themeTabHover));
         }
@@ -477,10 +599,11 @@ public class ClickGuiScreen extends Screen {
         float palX = x + 24.0f;
         float palY = themeY + 15.0f;
         int palCol = showingThemes ? 0xFFFFFFFF : Render2D.interpolateColor(TEXT_DIM, TEXT_HOVER, themeTabHover);
-        Render2D.drawCircleSdf(extractor, palX, palY, 5.0f, palCol);
-        Render2D.drawCircleSdf(extractor, palX - 1.5f, palY - 1.5f, 1.0f, 0xFFEF4444);
-        Render2D.drawCircleSdf(extractor, palX + 1.5f, palY - 1.5f, 1.0f, 0xFF3B82F6);
-        Render2D.drawCircleSdf(extractor, palX, palY + 1.5f, 1.0f, 0xFFFBBF24);
+        Theme activeTheme = ThemeManager.INSTANCE.getActiveTheme();
+        int c0 = activeTheme.accent();
+        int c1 = activeTheme.secondary();
+        int c2 = Render2D.interpolateColor(c1, 0xFFFFFFFF, 0.35f);
+        Render2D.drawThemeGradientCircle(extractor, palX, palY, 5.2f, time, c0, c1, c2);
 
         int shiftTheme = showingThemes ? 3 : 0;
         if (showingThemes) {
@@ -561,7 +684,7 @@ public class ClickGuiScreen extends Screen {
         if (targetThemeScroll < minScroll) targetThemeScroll = minScroll;
         if (targetThemeScroll > 0) targetThemeScroll = 0;
     }
-
+    
     private void renderCenterModulePane(GuiGraphicsExtractor extractor, int x, int y, int w, int h, int mouseX, int mouseY) {
         Render2D.drawRoundedRect(extractor, x, y, w, h, 16.0f, BG_COLOR);
 
@@ -584,9 +707,9 @@ public class ClickGuiScreen extends Screen {
 
         long now = System.currentTimeMillis();
         boolean isShaking = (now - clickGuiShakeStartTime) < 300;
-        float time = (float) ((System.nanoTime() - START_NANOS) / 1_000_000_000.0);
+        float time = frameTime;
 
-        for (int idx = 0; idx < mods.size(); idx++) {
+        for (int idx = 0, modCount = mods.size(); idx < modCount; idx++) {
             Module m = mods.get(idx);
             boolean isHovered = mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= curY && mouseY <= curY + 28 && mouseY >= listTop && mouseY <= listBottom;
 
@@ -596,14 +719,26 @@ public class ClickGuiScreen extends Screen {
                 shakeOffset = (int) Math.round(Math.sin(elapsed * 45.0) * 4.0);
             }
 
-            float prevHover = modHoverMap.getOrDefault(m, 0.0f);
-            float nextHover = prevHover + ((isHovered ? 1.0f : 0.0f) - prevHover) * (float) (1.0 - Math.exp(-20.0 * frameDt));
-            modHoverMap.put(m, nextHover);
+            AnimState anim = modAnimMap.get(m);
+            if (anim == null) {
+                anim = new AnimState(0.0f, m.isEnabled() ? 1.0f : 0.0f);
+                modAnimMap.put(m, anim);
+            }
+            float targetHov = isHovered ? 1.0f : 0.0f;
+            if (Math.abs(targetHov - anim.hover) > 1e-4f) {
+                anim.hover += (targetHov - anim.hover) * frameDecay20;
+            } else {
+                anim.hover = targetHov;
+            }
+            float nextHover = anim.hover;
 
-            float prevEn = modEnableMap.getOrDefault(m, m.isEnabled() ? 1.0f : 0.0f);
             float targetEn = m.isEnabled() ? 1.0f : 0.0f;
-            float enAlpha = prevEn + (targetEn - prevEn) * (float) (1.0 - Math.exp(-20.0 * frameDt));
-            modEnableMap.put(m, enAlpha);
+            if (Math.abs(targetEn - anim.enable) > 1e-4f) {
+                anim.enable += (targetEn - anim.enable) * frameDecay20;
+            } else {
+                anim.enable = targetEn;
+            }
+            float enAlpha = anim.enable;
 
             if (curY + 28 >= listTop && curY <= listBottom) {
                 if (enAlpha > 0.01f) {
@@ -648,7 +783,11 @@ public class ClickGuiScreen extends Screen {
     private void renderRightSettingsPane(GuiGraphicsExtractor extractor, float x, float y, int fullW, int h, int clipLeft, int mouseX, int mouseY) {
         if (drawerModule == null) return;
 
-        extractor.enableScissor(clipLeft, (int) y - 10, this.width, (int) y + h + 20);
+        int scX1 = Math.max(0, clipLeft);
+        int scY1 = Math.max(0, (int) y - 10);
+        int scX2 = Math.max(scX1 + 1, this.width);
+        int scY2 = Math.max(scY1 + 1, (int) y + h + 20);
+        extractor.enableScissor(scX1, scY1, scX2, scY2);
 
         try {
             float p = Math.max(0.0f, Math.min(1.0f, (float) drawerProgress));
@@ -689,7 +828,9 @@ public class ClickGuiScreen extends Screen {
                 setY += 26;
                 k++;
 
-                for (Setting<?> sSetting : drawerModule.getSettings()) {
+                List<Setting<?>> settings = drawerModule.getSettings();
+                for (int si = 0, sn = settings.size(); si < sn; si++) {
+                    Setting<?> sSetting = settings.get(si);
                     if (!sSetting.isVisible()) continue;
 
                     delayK = Math.min(0.04f * k, 0.15f);
@@ -725,7 +866,7 @@ public class ClickGuiScreen extends Screen {
 
                     } else if (sSetting instanceof NumberSetting num) {
                         extractor.text(this.font, styled(num.getName()), (int) (intX + 18 + offXK), setY + 2, applyAlpha(TEXT_MUTED, aK), false);
-                        String valStr = String.valueOf(Math.round(num.getValue() * 100.0) / 100.0);
+                        String valStr = num.getDisplayString();
                         int valW = this.font.width(styled(valStr));
                         extractor.text(this.font, styledBold(valStr), (int) (intX + fullW - 20 - valW + offXK), setY + 2, applyAlpha(MOD_GRAD_TOP, aK), false);
 
@@ -746,7 +887,7 @@ public class ClickGuiScreen extends Screen {
 
                     } else if (sSetting instanceof RangeSetting rng) {
                         extractor.text(this.font, styled(rng.getName()), (int) (intX + 18 + offXK), setY + 2, applyAlpha(TEXT_MUTED, aK), false);
-                        String valStr = (Math.round(rng.getLow() * 100.0) / 100.0) + " - " + (Math.round(rng.getHigh() * 100.0) / 100.0);
+                        String valStr = rng.getDisplayString();
                         int valW = this.font.width(styled(valStr));
                         extractor.text(this.font, styledBold(valStr), (int) (intX + fullW - 20 - valW + offXK), setY + 2, applyAlpha(MOD_GRAD_TOP, aK), false);
 
@@ -776,8 +917,8 @@ public class ClickGuiScreen extends Screen {
                         }
 
                         extractor.text(this.font, styled(mode.getName()), (int) (intX + 18 + offXK), setY + 7, applyAlpha(TEXT_MUTED, aK), false);
-                        String mVal = mode.getValue();
-                        int mW = this.font.width(styled(mVal));
+                        String mVal = mode.getValue() != null ? mode.getValue() : "";
+                        int mW = styledWidth(mVal);
                         extractor.text(this.font, styledBold(mVal), (int) (intX + fullW - 20 - mW + offXK), setY + 7, applyAlpha(MOD_GRAD_TOP, aK), false);
                         setY += 26;
 
@@ -788,7 +929,7 @@ public class ClickGuiScreen extends Screen {
                             Render2D.drawRoundedRect(extractor, intX + 12 + offXK, setY, fullW - 24, 22, 6.0f, applyAlpha(isEditing ? ACCENT_PILL : CARD_HOVER, aK));
                         }
 
-                        String val = str.getValue();
+                        String val = str.getValue() != null ? str.getValue() : "";
                         String label = val.isEmpty() ? (isEditing ? "_" : "N/A") : val + (isEditing ? "_" : "");
                         extractor.text(this.font, styled(str.getName()), (int) (intX + 18 + offXK), setY + 7, applyAlpha(TEXT_MUTED, aK), false);
                         int lw = this.font.width(styledBold(label));
@@ -813,7 +954,7 @@ public class ClickGuiScreen extends Screen {
                             int pickerY = setY;
                             int pickerH = 104;
 
-                            Render2D.drawRoundedRectWithBorder(extractor, pickerX, pickerY, pickerW, pickerH, 7.0f, applyAlpha(0x99111318, aK), applyAlpha(0x22FFFFFF, aK), 1.0f);
+                            Render2D.drawRoundedRectWithBorder(extractor, pickerX, pickerY, pickerW, pickerH, 7.0f, 0x99111318, 0x22FFFFFF, 1.0f, aK);
 
                             float[] hsb = col.getHSB();
                             float hue = hsb[0];
@@ -838,19 +979,7 @@ public class ClickGuiScreen extends Screen {
                             int barX = pickerX + 8;
                             int barW = pickerW - 16;
                             int hueBarY = pickerY + 66;
-                            int redCap = applyAlpha(0xFFFF0000, aK);
-                            Render2D.drawRoundedRect(extractor, barX, hueBarY, 6.0f, 6.0f, 3.0f, redCap);
-                            Render2D.drawRoundedRect(extractor, barX + barW - 6.0f, hueBarY, 6.0f, 6.0f, 3.0f, redCap);
-                            int segments = 6;
-                            float innerW = barW - 6.0f;
-                            float segW = innerW / segments;
-                            for (int s = 0; s < segments; s++) {
-                                float h0 = (float) s / (float) segments;
-                                float h1 = (float) (s + 1) / (float) segments;
-                                int c0 = java.awt.Color.HSBtoRGB(h0, 1.0f, 1.0f);
-                                int c1 = java.awt.Color.HSBtoRGB(h1, 1.0f, 1.0f);
-                                Render2D.drawRoundedGradientRect(extractor, barX + 3.0f + s * segW, hueBarY, segW + 0.5f, 6.0f, 0.0f, c0, c1, 0, 0, 0.0f, false, aK);
-                            }
+                            Render2D.drawHueBar(extractor, barX, hueBarY, barW, 6.0f, 3.0f, aK);
                             int hueKnobX = barX + (int) Math.round(barW * hue);
                             Render2D.drawRoundedRect(extractor, hueKnobX - 2, hueBarY - 2, 5, 10, 2.5f, applyAlpha(0xFFFFFFFF, aK));
 
@@ -864,7 +993,7 @@ public class ClickGuiScreen extends Screen {
                             Render2D.drawCircleSdf(extractor, barX + 5.0f, footerY + 4.0f, 4.0f, applyAlpha(col.getRGB(), aK));
                             String hexStr = col.getHex();
                             extractor.text(this.font, styledBold(hexStr), barX + 14, footerY, applyAlpha(TEXT_MUTED, aK), false);
-                            String alphaStr = Math.round((alphaVal / 255.0f) * 100.0f) + "%";
+                            String alphaStr = col.getAlphaPercentString();
                             int aw = this.font.width(styled(alphaStr));
                             extractor.text(this.font, styled(alphaStr), barX + barW - aw, footerY, applyAlpha(TEXT_DIM, aK), false);
 
@@ -886,8 +1015,8 @@ public class ClickGuiScreen extends Screen {
                         }
 
                         extractor.text(this.font, styled(ks.getName()), (int) (intX + 18 + offXK), setY + 7, applyAlpha(TEXT_MUTED, aK), false);
-                        String kName = isBinding ? "..." : "[" + ks.getKeyName() + "]";
-                        int kw = this.font.width(styledBold(kName));
+                        String kName = isBinding ? "..." : ks.getBracketKeyName();
+                        int kw = styledWidth(kName);
                         extractor.text(this.font, styledBold(kName), (int) (intX + fullW - 20 - kw + offXK), setY + 7, applyAlpha(isBinding ? 0xFFFFFFFF : MOD_GRAD_TOP, aK), false);
                         setY += 26;
                     }
@@ -935,22 +1064,31 @@ public class ClickGuiScreen extends Screen {
     private List<Module> getFilteredModules() {
         FallbackCguiClient client = FallbackCguiClient.getInstance();
         if (client == null) return List.of();
-        List<Module> all = client.moduleManager.getModules();
-        List<Module> filtered = new ArrayList<>();
+        List<Module> all = client.getModuleManager().getModules();
+        int count = all.size();
+        if (cachedFilterCat == selectedCategory && searchFilter.equals(cachedFilterStr) && count == cachedModuleCount) {
+            return filteredCache;
+        }
+        cachedFilterCat = selectedCategory;
+        cachedFilterStr = searchFilter;
+        cachedModuleCount = count;
+        filteredCache.clear();
+
         String filter = searchFilter.toLowerCase().trim();
 
-        for (Module m : all) {
+        for (int i = 0; i < count; i++) {
+            Module m = all.get(i);
             if (!filter.isEmpty()) {
                 if (m.getName().toLowerCase().contains(filter) || m.getDescription().toLowerCase().contains(filter)) {
-                    filtered.add(m);
+                    filteredCache.add(m);
                 }
             } else {
                 if (m.getCategory() == selectedCategory) {
-                    filtered.add(m);
+                    filteredCache.add(m);
                 }
             }
         }
-        return filtered;
+        return filteredCache;
     }
 
     @Override
@@ -983,7 +1121,9 @@ public class ClickGuiScreen extends Screen {
             searchFocused = false;
         }
 
-        if (mx >= leftX && mx <= leftX + leftW && my >= leftY && my <= leftY + totalH) {
+        double maxLeftClickX = leftPaneVis < 0.999 ? Math.min(leftX + leftW, Math.floor(centerX) - 10) : leftX + leftW;
+        if (!leftPaneHidden && leftPaneVis > 0.95 && mx >= leftX && mx <= maxLeftClickX && my >= leftY && my <= leftY + totalH) {
+            lastHeaderClickTime = 0L;
             int themeBtnY = (int) leftY + totalH - 42;
             if (mx >= leftX + 10 && mx <= leftX + leftW - 10 && my >= themeBtnY && my <= themeBtnY + 30) {
                 showingThemes = true;
@@ -1038,6 +1178,18 @@ public class ClickGuiScreen extends Screen {
 
         if (mx >= centerX && mx <= centerX + centerW && my >= centerY && my <= centerY + totalH) {
             int listTop = (int) centerY + 36;
+            if (button == 0 && my < listTop) {
+                long nowMs = System.currentTimeMillis();
+                if (lastHeaderClickTime > 0L && (nowMs - lastHeaderClickTime) < 350L) {
+                    leftPaneHidden = !leftPaneHidden;
+                    lastHeaderClickTime = 0L;
+                    SoundUtil.playClickSound();
+                } else {
+                    lastHeaderClickTime = nowMs;
+                }
+                return true;
+            }
+            lastHeaderClickTime = 0L;
             int listBottom = (int) centerY + totalH - 12;
             int curY = listTop + 4 + (int) Math.round(centerScroll);
             for (Module m : getFilteredModules()) {
@@ -1064,6 +1216,7 @@ public class ClickGuiScreen extends Screen {
             }
         }
 
+        lastHeaderClickTime = 0L;
         KeySetting prevKey = bindingKeySetting;
         StringSetting prevStr = editingStringSetting;
         bindingModule = null;
@@ -1086,7 +1239,8 @@ public class ClickGuiScreen extends Screen {
 
                 if (s instanceof BooleanSetting bool) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
-                        bool.setValue(!bool.getValue());
+                        bool.setValue(!Boolean.TRUE.equals(bool.getValue()));
+                        clampRightScroll(totalH);
                         return true;
                     }
                     setY += 26;
@@ -1132,6 +1286,7 @@ public class ClickGuiScreen extends Screen {
                 } else if (s instanceof ModeSetting mode) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
                         mode.cycle();
+                        clampRightScroll(totalH);
                         return true;
                     }
                     setY += 26;
@@ -1225,6 +1380,7 @@ public class ClickGuiScreen extends Screen {
                         for (Setting<?> s : drawerModule.getSettings()) {
                             s.reset();
                         }
+                        clampRightScroll(totalH);
                         SoundUtil.playToggleSound(true);
                         resetConfirmModule = null;
                         resetConfirmTime = 0;
@@ -1344,14 +1500,26 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (showingThemes) {
-            targetThemeScroll += verticalAmount * 28;
-            return true;
-        }
-
         int totalH = 300;
         int centerW = 270;
         int rightW = 230;
+
+        if (showingThemes) {
+            if (mouseX >= centerX && mouseX <= centerX + centerW + rightW + 14 && mouseY >= centerY && mouseY <= centerY + totalH) {
+                targetThemeScroll += verticalAmount * 28;
+                int cols = 3;
+                int cardH = 72;
+                int gapY = 14;
+                int totalRows = (ThemeManager.INSTANCE.getThemes().size() + cols - 1) / cols;
+                int totalContentH = totalRows * (cardH + gapY) + 20;
+                int viewH = (totalH - 16) - 56;
+                double minScroll = Math.min(0, viewH - totalContentH);
+                if (targetThemeScroll < minScroll) targetThemeScroll = minScroll;
+                if (targetThemeScroll > 0) targetThemeScroll = 0;
+                return true;
+            }
+            return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+        }
 
         float pClamped = Math.max(0.0f, Math.min(1.0f, (float) drawerProgress));
         int currentRightX = (int) Math.round(rightX - FADE_SLIDE * (1.0f - pClamped));
@@ -1385,14 +1553,19 @@ public class ClickGuiScreen extends Screen {
         if (added.isEmpty()) return super.charTyped(event);
 
         if (searchFocused) {
-            searchFilter += added;
-            targetCenterScroll = 0;
-            centerScroll = 0;
+            if (searchFilter.length() < 64) {
+                searchFilter += added;
+                targetCenterScroll = 0;
+                centerScroll = 0;
+            }
             return true;
         }
 
         if (editingStringSetting != null) {
-            editingStringSetting.setValue(editingStringSetting.getValue() + added);
+            String cur = editingStringSetting.getValue() != null ? editingStringSetting.getValue() : "";
+            if (cur.length() < 64) {
+                editingStringSetting.setValue(cur + added);
+            }
             return true;
         }
 
@@ -1423,7 +1596,7 @@ public class ClickGuiScreen extends Screen {
                 editingStringSetting = null;
                 return true;
             } else if (key == GLFW.GLFW_KEY_BACKSPACE) {
-                String cur = editingStringSetting.getValue();
+                String cur = editingStringSetting.getValue() != null ? editingStringSetting.getValue() : "";
                 if (!cur.isEmpty()) {
                     editingStringSetting.setValue(cur.substring(0, cur.length() - 1));
                 }
@@ -1435,8 +1608,10 @@ public class ClickGuiScreen extends Screen {
         if (bindingKeySetting != null) {
             if (key == GLFW.GLFW_KEY_ESCAPE || key == GLFW.GLFW_KEY_BACKSPACE) {
                 bindingKeySetting.setKey(GLFW.GLFW_KEY_UNKNOWN);
-            } else {
+            } else if (key > 0) {
                 bindingKeySetting.setKey(key);
+            } else {
+                return true;
             }
             bindingKeySetting = null;
             return true;
@@ -1447,11 +1622,12 @@ public class ClickGuiScreen extends Screen {
                 if (!"ClickGUI".equalsIgnoreCase(bindingModule.getName())) {
                     bindingModule.setKey(GLFW.GLFW_KEY_UNKNOWN);
                 }
-            } else {
+            } else if (key > 0) {
                 bindingModule.setKey(key);
+            } else {
+                return true;
             }
             bindingModule = null;
-            
             return true;
         }
 
