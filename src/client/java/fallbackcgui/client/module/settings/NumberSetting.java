@@ -44,7 +44,7 @@ public class NumberSetting extends Setting<Double> {
         double rounded = clamped;
         if (increment > 0.0) {
             double steps = Math.round((clamped - min) / increment);
-            rounded = min + steps * increment;
+            rounded = Math.max(min, Math.min(max, min + steps * increment));
         }
         rounded = Math.round(rounded * 1000.0) / 1000.0;
         super.setValue(rounded);

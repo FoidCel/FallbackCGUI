@@ -200,6 +200,8 @@ public class ClickGuiScreen extends Screen {
     }
 
     private void clearTransientState() {
+        KeySetting prevKey = bindingKeySetting;
+        StringSetting prevStr = editingStringSetting;
         bindingModule = null;
         bindingKeySetting = null;
         editingStringSetting = null;
@@ -1062,6 +1064,8 @@ public class ClickGuiScreen extends Screen {
             }
         }
 
+        KeySetting prevKey = bindingKeySetting;
+        StringSetting prevStr = editingStringSetting;
         bindingModule = null;
         bindingKeySetting = null;
         editingStringSetting = null;
@@ -1134,7 +1138,7 @@ public class ClickGuiScreen extends Screen {
 
                 } else if (s instanceof StringSetting str) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
-                        editingStringSetting = (editingStringSetting == str) ? null : str;
+                        editingStringSetting = (prevStr == str) ? null : str;
                         return true;
                     }
                     setY += 26;
@@ -1142,6 +1146,7 @@ public class ClickGuiScreen extends Screen {
                 } else if (s instanceof ColorSetting col) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
                         col.toggleExpanded();
+                        clampRightScroll(totalH);
                         return true;
                     }
                     setY += 26;
@@ -1204,7 +1209,7 @@ public class ClickGuiScreen extends Screen {
 
                 } else if (s instanceof KeySetting ks) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
-                        bindingKeySetting = (bindingKeySetting == ks) ? null : ks;
+                        bindingKeySetting = (prevKey == ks) ? null : ks;
                         return true;
                     }
                     setY += 26;
@@ -1311,6 +1316,32 @@ public class ClickGuiScreen extends Screen {
         return super.mouseReleased(event);
     }
 
+    private void clampRightScroll(int totalH) {
+        if (drawerModule == null) {
+            targetRightScroll = 0;
+            return;
+        }
+        int contentH = 26 + (hasConfigurableSettings(drawerModule) ? 36 : 0);
+        for (Setting<?> s : drawerModule.getSettings()) {
+            if (!s.isVisible()) continue;
+            if (s instanceof ColorSetting cs && cs.isExpanded()) {
+                contentH += 138;
+            } else if (s instanceof NumberSetting || s instanceof RangeSetting) {
+                contentH += 30;
+            } else {
+                contentH += 26;
+            }
+        }
+        int visibleH = totalH - 46;
+        if (contentH > visibleH) {
+            double maxScroll = -(contentH - visibleH + 12);
+            if (targetRightScroll > 0) targetRightScroll = 0;
+            if (targetRightScroll < maxScroll) targetRightScroll = maxScroll;
+        } else {
+            targetRightScroll = 0;
+        }
+    }
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
         if (showingThemes) {
@@ -1322,8 +1353,8 @@ public class ClickGuiScreen extends Screen {
         int centerW = 270;
         int rightW = 230;
 
-        float paneX = (float) (centerX + (rightX - centerX) * drawerProgress);
-        int currentRightX = (int) Math.round(paneX);
+        float pClamped = Math.max(0.0f, Math.min(1.0f, (float) drawerProgress));
+        int currentRightX = (int) Math.round(rightX - FADE_SLIDE * (1.0f - pClamped));
 
         if (mouseX >= centerX && mouseX <= centerX + centerW && mouseY >= centerY && mouseY <= centerY + totalH) {
             int contentH = getFilteredModules().size() * 32;
@@ -1340,26 +1371,8 @@ public class ClickGuiScreen extends Screen {
         }
 
         if (drawerModule != null && drawerProgress > 0.5 && mouseX >= currentRightX && mouseX <= currentRightX + rightW && mouseY >= rightY && mouseY <= rightY + totalH) {
-            int contentH = 26 + (hasConfigurableSettings(drawerModule) ? 36 : 0);
-            for (Setting<?> s : drawerModule.getSettings()) {
-                if (!s.isVisible()) continue;
-                if (s instanceof ColorSetting cs && cs.isExpanded()) {
-                    contentH += 138;
-                } else if (s instanceof NumberSetting || s instanceof RangeSetting) {
-                    contentH += 30;
-                } else {
-                    contentH += 26;
-                }
-            }
-            int visibleH = totalH - 46;
-            if (contentH > visibleH) {
-                targetRightScroll += verticalAmount * 28;
-                double maxScroll = -(contentH - visibleH + 12);
-                if (targetRightScroll > 0) targetRightScroll = 0;
-                if (targetRightScroll < maxScroll) targetRightScroll = maxScroll;
-            } else {
-                targetRightScroll = 0;
-            }
+            targetRightScroll += verticalAmount * 28;
+            clampRightScroll(totalH);
             return true;
         }
 

@@ -339,9 +339,10 @@ public final class ThemeManager {
                     }
                 }
             }
-            this.loaded = true;
         } catch (Exception e) {
             LOGGER.warn("Failed to load active theme", e);
+        } finally {
+            this.loaded = true;
         }
     }
 }

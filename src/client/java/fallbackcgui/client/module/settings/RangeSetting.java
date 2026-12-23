@@ -31,7 +31,7 @@ public class RangeSetting extends Setting<Double> {
         double rounded = clamped;
         if (increment > 0.0) {
             double steps = Math.round((clamped - min) / increment);
-            rounded = min + steps * increment;
+            rounded = Math.max(min, Math.min(high, min + steps * increment));
         }
         this.low = Math.round(rounded * 1000.0) / 1000.0;
         setValue(this.low);
@@ -46,7 +46,7 @@ public class RangeSetting extends Setting<Double> {
         double rounded = clamped;
         if (increment > 0.0) {
             double steps = Math.round((clamped - min) / increment);
-            rounded = min + steps * increment;
+            rounded = Math.max(low, Math.min(max, min + steps * increment));
         }
         this.high = Math.round(rounded * 1000.0) / 1000.0;
         setValue(this.low);
