@@ -1,6 +1,5 @@
 package fallbackcgui.client.module;
 
-import fallbackcgui.client.FallbackCguiClient;
 import fallbackcgui.client.module.settings.Setting;
 import net.minecraft.client.Minecraft;
 

@@ -1,7 +1,6 @@
 package fallbackcgui.client.ui.clickgui;
 
 import fallbackcgui.client.FallbackCguiClient;
-import com.mojang.blaze3d.platform.InputConstants;
 import fallbackcgui.client.module.Category;
 import fallbackcgui.client.module.Module;
 import fallbackcgui.client.module.settings.*;
@@ -9,6 +8,8 @@ import fallbackcgui.client.ui.render.Render2D;
 import fallbackcgui.client.ui.theme.Theme;
 import fallbackcgui.client.ui.theme.ThemeManager;
 import fallbackcgui.client.utils.SoundUtil;
+
+import static fallbackcgui.client.ui.render.Render2D.applyAlpha;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -64,9 +65,12 @@ public class ClickGuiScreen extends Screen {
     private double rightX = -1;
     private double rightY = -1;
 
-    private int draggingPane = 0;
-    private double dragOffX = 0;
-    private double dragOffY = 0;
+    private int dragBarX = 0;
+    private int dragBarW = 1;
+    private int dragSvX = 0;
+    private int dragSvY = 0;
+    private int dragSvW = 1;
+    private int dragSvH = 1;
 
     private double centerScroll = 0;
     private double targetCenterScroll = 0;
@@ -200,7 +204,6 @@ public class ClickGuiScreen extends Screen {
         bindingKeySetting = null;
         editingStringSetting = null;
         searchFocused = false;
-        draggingPane = 0;
         draggingNumberSetting = null;
         draggingRangeSetting = null;
         draggingColorSetting = null;
@@ -261,6 +264,7 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor extractor, int mouseX, int mouseY, float delta) {
+        if (this.font == null) return;
         long now = System.nanoTime();
         if (lastNanos == 0) lastNanos = now;
         double dt = Math.max(0.0, Math.min(0.05, (now - lastNanos) / 1_000_000_000.0));
@@ -671,7 +675,7 @@ public class ClickGuiScreen extends Screen {
                 float offXK = (1.0f - easeK) * 6.0f;
 
                 if (aK >= 0.02f) {
-                    String kName = drawerModule.getKey() == GLFW.GLFW_KEY_UNKNOWN ? "None" : getKeyName(drawerModule.getKey());
+                    String kName = drawerModule.getKey() == GLFW.GLFW_KEY_UNKNOWN ? "None" : KeySetting.getKeyName(drawerModule.getKey());
                     String kVal = (bindingModule == drawerModule) ? "..." : kName;
 
                     int keyLabelCol = applyAlpha(TEXT_MUTED, aK);
@@ -695,7 +699,7 @@ public class ClickGuiScreen extends Screen {
                     if (aK < 0.02f) {
                         if (sSetting instanceof BooleanSetting) setY += 26;
                         else if (sSetting instanceof NumberSetting || sSetting instanceof RangeSetting) setY += 30;
-                        else if (sSetting instanceof ColorSetting cs && cs.isExpanded()) setY += (false) ? 54 : 104;
+                        else if (sSetting instanceof ColorSetting cs && cs.isExpanded()) setY += 138;
                         else setY += 26;
                         k++;
                         continue;
@@ -736,13 +740,6 @@ public class ClickGuiScreen extends Screen {
                         }
                         Render2D.drawRoundedRect(extractor, barX + fillW - 4, barY - 3, 8, 10, 4.0f, applyAlpha(0xFFFFFFFF, aK));
 
-                        if (p >= 0.6f && draggingNumberSetting == num) {
-                            double dragPct = Math.max(0.0, Math.min(1.0, (mouseX - barX) / (double) barW));
-                            double val = num.getMin() + dragPct * (num.getMax() - num.getMin());
-                            num.setValue(Math.round(val * 100.0) / 100.0);
-                            onSettingChanged();
-                        }
-
                         setY += 30;
 
                     } else if (sSetting instanceof RangeSetting rng) {
@@ -767,24 +764,6 @@ public class ClickGuiScreen extends Screen {
                         }
                         Render2D.drawRoundedRect(extractor, barX + minX - 4, barY - 3, 8, 10, 4.0f, applyAlpha(0xFFFFFFFF, aK));
                         Render2D.drawRoundedRect(extractor, barX + maxX - 4, barY - 3, 8, 10, 4.0f, applyAlpha(0xFFFFFFFF, aK));
-
-                        if (p >= 0.6f && draggingRangeSetting == rng) {
-                            double dragPct = Math.max(0.0, Math.min(1.0, (mouseX - barX) / (double) barW));
-                            double val = rng.getMin() + dragPct * (rng.getMax() - rng.getMin());
-                            val = Math.round(val * 100.0) / 100.0;
-                            if (draggingRangeHigh) {
-                                if (val < rng.getLow()) {
-                                    rng.setLow(val);
-                                }
-                                rng.setHigh(val);
-                            } else {
-                                if (val > rng.getHigh()) {
-                                    rng.setHigh(val);
-                                }
-                                rng.setLow(val);
-                            }
-                            onSettingChanged();
-                        }
 
                         setY += 30;
 
@@ -879,23 +858,6 @@ public class ClickGuiScreen extends Screen {
                             int alphaKnobX = barX + (int) Math.round(barW * (alphaVal / 255.0f));
                             Render2D.drawRoundedRect(extractor, alphaKnobX - 2, alphaBarY - 2, 5, 10, 2.5f, applyAlpha(0xFFFFFFFF, aK));
 
-                            if (p >= 0.6f && draggingColorSetting == col) {
-                                if (draggingColorBar == 3) {
-                                    float newSat = (float) Math.max(0.0, Math.min(1.0, (mouseX - svX) / (double) svW));
-                                    float newBri = (float) Math.max(0.0, Math.min(1.0, 1.0 - (mouseY - svY) / (double) svH));
-                                    col.setFromHSB(hue, newSat, newBri);
-                                    onSettingChanged();
-                                } else if (draggingColorBar == 1) {
-                                    float newHue = (float) Math.max(0.0, Math.min(1.0, (mouseX - barX) / (double) barW));
-                                    col.setFromHSB(newHue, sat, bri);
-                                    onSettingChanged();
-                                } else if (draggingColorBar == 2) {
-                                    int newAlpha = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, (mouseX - barX) / (double) barW)));
-                                    col.setValue(new java.awt.Color(col.getRed(), col.getGreen(), col.getBlue(), newAlpha));
-                                    onSettingChanged();
-                                }
-                            }
-
                             int footerY = pickerY + 91;
                             Render2D.drawCircleSdf(extractor, barX + 5.0f, footerY + 4.0f, 4.0f, applyAlpha(col.getRGB(), aK));
                             String hexStr = col.getHex();
@@ -966,12 +928,6 @@ public class ClickGuiScreen extends Screen {
         } finally {
             extractor.disableScissor();
         }
-    }
-
-    private static int applyAlpha(int color, float alphaFactor) {
-        int a = (color >>> 24) & 0xFF;
-        int newA = Math.max(0, Math.min(255, Math.round(a * alphaFactor)));
-        return (newA << 24) | (color & 0x00FFFFFF);
     }
 
     private List<Module> getFilteredModules() {
@@ -1070,7 +1026,6 @@ public class ClickGuiScreen extends Screen {
                         if (mx >= cx && mx <= cx + cardW && my >= cy && my <= cy + cardH) {
                             ThemeManager.INSTANCE.setActiveTheme(i);
                             updateThemeColors();
-                            onSettingChanged();
                             return true;
                         }
                     }
@@ -1128,7 +1083,6 @@ public class ClickGuiScreen extends Screen {
                 if (s instanceof BooleanSetting bool) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
                         bool.setValue(!bool.getValue());
-                        onSettingChanged();
                         return true;
                     }
                     setY += 26;
@@ -1139,10 +1093,9 @@ public class ClickGuiScreen extends Screen {
                     int barW = rightW - 36;
                     if (mx >= barX && mx <= barX + barW && my >= barY - 6 && my <= barY + 10) {
                         draggingNumberSetting = num;
-                        double dragPct = Math.max(0.0, Math.min(1.0, (mx - barX) / (double) barW));
-                        double val = num.getMin() + dragPct * (num.getMax() - num.getMin());
-                        num.setValue(Math.round(val * 100.0) / 100.0);
-                        onSettingChanged();
+                        dragBarX = barX;
+                        dragBarW = barW;
+                        updateNumberDrag(mx);
                         return true;
                     }
                     setY += 30;
@@ -1159,27 +1112,15 @@ public class ClickGuiScreen extends Screen {
                         int maxX = barX + (int) Math.round(barW * pctHigh);
 
                         draggingRangeSetting = rng;
+                        dragBarX = barX;
+                        dragBarW = barW;
                         if (minX == maxX) {
                             draggingRangeHigh = (mx >= minX);
                         } else {
                             draggingRangeHigh = Math.abs(mx - maxX) < Math.abs(mx - minX);
                         }
 
-                        double dragPct = Math.max(0.0, Math.min(1.0, (mx - barX) / (double) barW));
-                        double val = rng.getMin() + dragPct * (rng.getMax() - rng.getMin());
-                        val = Math.round(val * 100.0) / 100.0;
-                        if (draggingRangeHigh) {
-                            if (val < rng.getLow()) {
-                                rng.setLow(val);
-                            }
-                            rng.setHigh(val);
-                        } else {
-                            if (val > rng.getHigh()) {
-                                rng.setHigh(val);
-                            }
-                            rng.setLow(val);
-                        }
-                        onSettingChanged();
+                        updateRangeDrag(mx);
                         return true;
                     }
                     setY += 30;
@@ -1187,7 +1128,6 @@ public class ClickGuiScreen extends Screen {
                 } else if (s instanceof ModeSetting mode) {
                     if (mx >= rightX + 12 && mx <= rightX + rightW - 12 && my >= setY && my <= setY + 22) {
                         mode.cycle();
-                        onSettingChanged();
                         return true;
                     }
                     setY += 26;
@@ -1220,11 +1160,11 @@ public class ClickGuiScreen extends Screen {
                             if (mx >= svX && mx <= svX + svW && my >= svY && my <= svY + svH) {
                                 draggingColorSetting = col;
                                 draggingColorBar = 3;
-                                float[] hsb = col.getHSB();
-                                float newSat = (float) Math.max(0.0, Math.min(1.0, (mx - svX) / (double) svW));
-                                float newBri = (float) Math.max(0.0, Math.min(1.0, 1.0 - (my - svY) / (double) svH));
-                                col.setFromHSB(hsb[0], newSat, newBri);
-                                onSettingChanged();
+                                dragSvX = svX;
+                                dragSvY = svY;
+                                dragSvW = svW;
+                                dragSvH = svH;
+                                updateColorDrag(mx, my);
                                 return true;
                             }
 
@@ -1234,10 +1174,9 @@ public class ClickGuiScreen extends Screen {
                             if (my >= hueBarY - 4 && my <= hueBarY + 10 && mx >= barX && mx <= barX + barW) {
                                 draggingColorSetting = col;
                                 draggingColorBar = 1;
-                                float pct = (float) Math.max(0.0, Math.min(1.0, (mx - barX) / (double) barW));
-                                float[] hsb = col.getHSB();
-                                col.setFromHSB(pct, hsb[1], hsb[2]);
-                                onSettingChanged();
+                                dragBarX = barX;
+                                dragBarW = barW;
+                                updateColorDrag(mx, my);
                                 return true;
                             }
 
@@ -1245,9 +1184,9 @@ public class ClickGuiScreen extends Screen {
                             if (my >= alphaBarY - 4 && my <= alphaBarY + 10 && mx >= barX && mx <= barX + barW) {
                                 draggingColorSetting = col;
                                 draggingColorBar = 2;
-                                int newAlpha = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, (mx - barX) / (double) barW)));
-                                col.setValue(new java.awt.Color(col.getRed(), col.getGreen(), col.getBlue(), newAlpha));
-                                onSettingChanged();
+                                dragBarX = barX;
+                                dragBarW = barW;
+                                updateColorDrag(mx, my);
                                 return true;
                             }
 
@@ -1281,7 +1220,6 @@ public class ClickGuiScreen extends Screen {
                         for (Setting<?> s : drawerModule.getSettings()) {
                             s.reset();
                         }
-                        onSettingChanged();
                         SoundUtil.playToggleSound(true);
                         resetConfirmModule = null;
                         resetConfirmTime = 0;
@@ -1299,14 +1237,73 @@ public class ClickGuiScreen extends Screen {
         return super.mouseClicked(event, doubleClick);
     }
 
-    private void onSettingChanged() {
-        
-        
+    private void updateNumberDrag(double mx) {
+        if (draggingNumberSetting == null || dragBarW <= 0) return;
+        double dragPct = Math.max(0.0, Math.min(1.0, (mx - dragBarX) / (double) dragBarW));
+        double val = draggingNumberSetting.getMin() + dragPct * (draggingNumberSetting.getMax() - draggingNumberSetting.getMin());
+        draggingNumberSetting.setValue(Math.round(val * 100.0) / 100.0);
+    }
+
+    private void updateRangeDrag(double mx) {
+        if (draggingRangeSetting == null || dragBarW <= 0) return;
+        double dragPct = Math.max(0.0, Math.min(1.0, (mx - dragBarX) / (double) dragBarW));
+        double val = draggingRangeSetting.getMin() + dragPct * (draggingRangeSetting.getMax() - draggingRangeSetting.getMin());
+        val = Math.round(val * 100.0) / 100.0;
+        if (draggingRangeHigh) {
+            if (val < draggingRangeSetting.getLow()) {
+                draggingRangeSetting.setLow(val);
+            }
+            draggingRangeSetting.setHigh(val);
+        } else {
+            if (val > draggingRangeSetting.getHigh()) {
+                draggingRangeSetting.setHigh(val);
+            }
+            draggingRangeSetting.setLow(val);
+        }
+    }
+
+    private void updateColorDrag(double mx, double my) {
+        if (draggingColorSetting == null) return;
+        float[] hsb = draggingColorSetting.getHSB();
+        if (draggingColorBar == 3 && dragSvW > 0 && dragSvH > 0) {
+            float newSat = (float) Math.max(0.0, Math.min(1.0, (mx - dragSvX) / (double) dragSvW));
+            float newBri = (float) Math.max(0.0, Math.min(1.0, 1.0 - (my - dragSvY) / (double) dragSvH));
+            draggingColorSetting.setFromHSB(hsb[0], newSat, newBri);
+        } else if (draggingColorBar == 1 && dragBarW > 0) {
+            float newHue = (float) Math.max(0.0, Math.min(1.0, (mx - dragBarX) / (double) dragBarW));
+            draggingColorSetting.setFromHSB(newHue, hsb[1], hsb[2]);
+        } else if (draggingColorBar == 2 && dragBarW > 0) {
+            int newAlpha = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, (mx - dragBarX) / (double) dragBarW)));
+            draggingColorSetting.setValue(new java.awt.Color(
+                draggingColorSetting.getRed(),
+                draggingColorSetting.getGreen(),
+                draggingColorSetting.getBlue(),
+                newAlpha
+            ));
+        }
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
+        if (event.button() == 0) {
+            if (draggingNumberSetting != null) {
+                updateNumberDrag(event.x());
+                return true;
+            }
+            if (draggingRangeSetting != null) {
+                updateRangeDrag(event.x());
+                return true;
+            }
+            if (draggingColorSetting != null) {
+                updateColorDrag(event.x(), event.y());
+                return true;
+            }
+        }
+        return super.mouseDragged(event, deltaX, deltaY);
     }
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        draggingPane = 0;
         draggingNumberSetting = null;
         draggingRangeSetting = null;
         draggingColorSetting = null;
@@ -1429,7 +1426,6 @@ public class ClickGuiScreen extends Screen {
                 bindingKeySetting.setKey(key);
             }
             bindingKeySetting = null;
-            onSettingChanged();
             return true;
         }
 
@@ -1452,65 +1448,6 @@ public class ClickGuiScreen extends Screen {
         }
 
         return super.keyPressed(keyEvent);
-    }
-
-    private String getKeyName(int key) {
-        if (key == GLFW.GLFW_KEY_UNKNOWN || key <= 0) return "None";
-        return switch (key) {
-            case GLFW.GLFW_KEY_RIGHT_SHIFT -> "RShift";
-            case GLFW.GLFW_KEY_LEFT_SHIFT -> "LShift";
-            case GLFW.GLFW_KEY_RIGHT_CONTROL -> "RCtrl";
-            case GLFW.GLFW_KEY_LEFT_CONTROL -> "LCtrl";
-            case GLFW.GLFW_KEY_RIGHT_ALT -> "RAlt";
-            case GLFW.GLFW_KEY_LEFT_ALT -> "LAlt";
-            case GLFW.GLFW_KEY_SPACE -> "Space";
-            case GLFW.GLFW_KEY_TAB -> "Tab";
-            case GLFW.GLFW_KEY_CAPS_LOCK -> "Caps";
-            case GLFW.GLFW_KEY_ESCAPE -> "Esc";
-            case GLFW.GLFW_KEY_ENTER -> "Enter";
-            case GLFW.GLFW_KEY_BACKSPACE -> "Backspace";
-            case GLFW.GLFW_KEY_INSERT -> "Insert";
-            case GLFW.GLFW_KEY_DELETE -> "Delete";
-            case GLFW.GLFW_KEY_PAGE_UP -> "PgUp";
-            case GLFW.GLFW_KEY_PAGE_DOWN -> "PgDn";
-            case GLFW.GLFW_KEY_HOME -> "Home";
-            case GLFW.GLFW_KEY_END -> "End";
-            case GLFW.GLFW_KEY_UP -> "Up";
-            case GLFW.GLFW_KEY_DOWN -> "Down";
-            case GLFW.GLFW_KEY_LEFT -> "Left";
-            case GLFW.GLFW_KEY_RIGHT -> "Right";
-            case GLFW.GLFW_KEY_PRINT_SCREEN -> "PrtScn";
-            case GLFW.GLFW_KEY_PAUSE -> "Pause";
-            case GLFW.GLFW_KEY_SCROLL_LOCK -> "ScrLk";
-            case GLFW.GLFW_KEY_NUM_LOCK -> "NumLk";
-            case GLFW.GLFW_KEY_KP_DECIMAL -> "Num .";
-            case GLFW.GLFW_KEY_KP_DIVIDE -> "Num /";
-            case GLFW.GLFW_KEY_KP_MULTIPLY -> "Num *";
-            case GLFW.GLFW_KEY_KP_SUBTRACT -> "Num -";
-            case GLFW.GLFW_KEY_KP_ADD -> "Num +";
-            case GLFW.GLFW_KEY_KP_ENTER -> "Num Enter";
-            case GLFW.GLFW_KEY_KP_EQUAL -> "Num =";
-            default -> {
-                String n = GLFW.glfwGetKeyName(key, 0);
-                if (n != null && !n.isEmpty()) {
-                    yield n.toUpperCase();
-                }
-                if (key >= GLFW.GLFW_KEY_F1 && key <= GLFW.GLFW_KEY_F25) {
-                    yield "F" + (key - GLFW.GLFW_KEY_F1 + 1);
-                }
-                if (key >= GLFW.GLFW_KEY_KP_0 && key <= GLFW.GLFW_KEY_KP_9) {
-                    yield "Num " + (key - GLFW.GLFW_KEY_KP_0);
-                }
-                try {
-                    String disp = InputConstants.Type.KEYSYM.getOrCreate(key).getDisplayName().getString();
-                    if (disp != null && !disp.isEmpty() && !disp.startsWith("key.")) {
-                        yield disp;
-                    }
-                } catch (Exception ignored) {
-                }
-                yield "Key " + key;
-            }
-        };
     }
 }
 

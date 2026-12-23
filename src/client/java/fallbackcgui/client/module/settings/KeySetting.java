@@ -1,5 +1,6 @@
 package fallbackcgui.client.module.settings;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import org.lwjgl.glfw.GLFW;
 
 public class KeySetting extends Setting<Integer> {
@@ -16,7 +17,10 @@ public class KeySetting extends Setting<Integer> {
     }
 
     public String getKeyName() {
-        int key = getKey();
+        return getKeyName(getKey());
+    }
+
+    public static String getKeyName(int key) {
         if (key == GLFW.GLFW_KEY_UNKNOWN || key <= 0) return "None";
         return switch (key) {
             case GLFW.GLFW_KEY_RIGHT_SHIFT -> "RShift";
@@ -41,6 +45,17 @@ public class KeySetting extends Setting<Integer> {
             case GLFW.GLFW_KEY_DOWN -> "Down";
             case GLFW.GLFW_KEY_LEFT -> "Left";
             case GLFW.GLFW_KEY_RIGHT -> "Right";
+            case GLFW.GLFW_KEY_PRINT_SCREEN -> "PrtScn";
+            case GLFW.GLFW_KEY_PAUSE -> "Pause";
+            case GLFW.GLFW_KEY_SCROLL_LOCK -> "ScrLk";
+            case GLFW.GLFW_KEY_NUM_LOCK -> "NumLk";
+            case GLFW.GLFW_KEY_KP_DECIMAL -> "Num .";
+            case GLFW.GLFW_KEY_KP_DIVIDE -> "Num /";
+            case GLFW.GLFW_KEY_KP_MULTIPLY -> "Num *";
+            case GLFW.GLFW_KEY_KP_SUBTRACT -> "Num -";
+            case GLFW.GLFW_KEY_KP_ADD -> "Num +";
+            case GLFW.GLFW_KEY_KP_ENTER -> "Num Enter";
+            case GLFW.GLFW_KEY_KP_EQUAL -> "Num =";
             default -> {
                 String n = GLFW.glfwGetKeyName(key, 0);
                 if (n != null && !n.isEmpty()) {
@@ -51,6 +66,13 @@ public class KeySetting extends Setting<Integer> {
                 }
                 if (key >= GLFW.GLFW_KEY_KP_0 && key <= GLFW.GLFW_KEY_KP_9) {
                     yield "Num " + (key - GLFW.GLFW_KEY_KP_0);
+                }
+                try {
+                    String disp = InputConstants.Type.KEYSYM.getOrCreate(key).getDisplayName().getString();
+                    if (disp != null && !disp.isEmpty() && !disp.startsWith("key.")) {
+                        yield disp;
+                    }
+                } catch (Exception ignored) {
                 }
                 yield "Key " + key;
             }
