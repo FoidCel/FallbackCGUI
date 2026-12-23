@@ -15,6 +15,7 @@ public class ModeSetting extends Setting<String> {
     }
 
     public void cycle() {
+        if (modes.isEmpty()) return;
         int index = modes.indexOf(getValue());
         int next = (index + 1) % modes.size();
         setValue(modes.get(next));

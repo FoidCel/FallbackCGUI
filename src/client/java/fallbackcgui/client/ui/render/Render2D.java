@@ -3,6 +3,7 @@ package fallbackcgui.client.ui.render;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.FilterMode;
+import fallbackcgui.client.ui.theme.ThemeManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -156,6 +157,19 @@ public class Render2D {
                 it.remove();
             }
         }
+        while ((CACHE.size() >= MAX_CACHE_ENTRIES || cacheBytes >= MAX_CACHE_BYTES) && !CACHE.isEmpty()) {
+            Map.Entry<Key, Baked> oldest = null;
+            for (Map.Entry<Key, Baked> e : CACHE.entrySet()) {
+                if (oldest == null || e.getValue().lastUsed < oldest.getValue().lastUsed) {
+                    oldest = e;
+                }
+            }
+            if (oldest == null) break;
+            Baked b = oldest.getValue();
+            tm.release(b.id);
+            cacheBytes -= (long) b.width * b.height * 4L;
+            CACHE.remove(oldest.getKey());
+        }
     }
 
     public static void clearBakedCache() {
@@ -253,6 +267,10 @@ public class Render2D {
         drawNormalized(extractor, x, y, w, h, r, fillA, fillB, borderA, borderB, borderThicknessPhys, vertical, 1.0f);
     }
 
+    public static void drawRoundedGradientRect(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int fillA, int fillB, int borderA, int borderB, float borderThicknessPhys, boolean vertical, float alphaMul) {
+        drawNormalized(extractor, x, y, w, h, r, fillA, fillB, borderA, borderB, borderThicknessPhys, vertical, alphaMul);
+    }
+
     public static void drawRoundedGradient(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int topColor, int bottomColor) {
         drawRoundedGradientRect(extractor, x, y, w, h, r, topColor, bottomColor, 0, 0, 0.0f, true);
     }
@@ -279,7 +297,14 @@ public class Render2D {
         if (alpha <= 0.01f) return;
         float a = Math.min(alpha, 1.0f);
 
-        drawNormalized(extractor, x, y, w, h, r, PILL_FILL_A, PILL_FILL_B, PILL_BORDER_A, PILL_BORDER_B, PILL_BORDER_PHYS, false, a);
+        int accent = ThemeManager.INSTANCE.getAccent();
+        int secondary = ThemeManager.INSTANCE.getSecondary();
+        int fillA = (0x42 << 24) | (accent & 0x00FFFFFF);
+        int fillB = (0x29 << 24) | (secondary & 0x00FFFFFF);
+        int borderA = (0x8C << 24) | (accent & 0x00FFFFFF);
+        int borderB = (0x4D << 24) | (secondary & 0x00FFFFFF);
+
+        drawNormalized(extractor, x, y, w, h, r, fillA, fillB, borderA, borderB, PILL_BORDER_PHYS, false, a);
 
         float gs = guiScale();
         float physW = w * gs;
@@ -299,7 +324,7 @@ public class Render2D {
 
         if (withBar) {
             float barH = h * 0.55f;
-            drawNormalized(extractor, x + 4.0f, y + (h - barH) / 2.0f, 3.0f, barH, 1.5f, BAR_TOP, BAR_BOT, 0, 0, 0.0f, true, a);
+            drawNormalized(extractor, x + 4.0f, y + (h - barH) / 2.0f, 3.0f, barH, 1.5f, accent, secondary, 0, 0, 0.0f, true, a);
         }
     }
 

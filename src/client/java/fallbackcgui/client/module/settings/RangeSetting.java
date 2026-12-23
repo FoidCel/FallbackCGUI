@@ -28,8 +28,11 @@ public class RangeSetting extends Setting<Double> {
 
     public void setLow(double low) {
         double clamped = Math.max(min, Math.min(high, low));
-        double steps = Math.round((clamped - min) / increment);
-        double rounded = min + steps * increment;
+        double rounded = clamped;
+        if (increment > 0.0) {
+            double steps = Math.round((clamped - min) / increment);
+            rounded = min + steps * increment;
+        }
         this.low = Math.round(rounded * 1000.0) / 1000.0;
         setValue(this.low);
     }
@@ -40,9 +43,13 @@ public class RangeSetting extends Setting<Double> {
 
     public void setHigh(double high) {
         double clamped = Math.max(low, Math.min(max, high));
-        double steps = Math.round((clamped - min) / increment);
-        double rounded = min + steps * increment;
+        double rounded = clamped;
+        if (increment > 0.0) {
+            double steps = Math.round((clamped - min) / increment);
+            rounded = min + steps * increment;
+        }
         this.high = Math.round(rounded * 1000.0) / 1000.0;
+        setValue(this.low);
     }
 
     public double getMin() {

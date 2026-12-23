@@ -41,8 +41,11 @@ public class NumberSetting extends Setting<Double> {
     @Override
     public void setValue(Double value) {
         double clamped = Math.max(min, Math.min(max, value));
-        double steps = Math.round((clamped - min) / increment);
-        double rounded = min + steps * increment;
+        double rounded = clamped;
+        if (increment > 0.0) {
+            double steps = Math.round((clamped - min) / increment);
+            rounded = min + steps * increment;
+        }
         rounded = Math.round(rounded * 1000.0) / 1000.0;
         super.setValue(rounded);
     }

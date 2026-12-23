@@ -1,16 +1,19 @@
 package fallbackcgui.client.ui.theme;
 
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 public final class ThemeManager {
+    private static final Logger LOGGER = LoggerFactory.getLogger("FallbackCGUI");
     public static final ThemeManager INSTANCE = new ThemeManager();
 
     private final List<Theme> themes = new ArrayList<>();
@@ -300,49 +303,45 @@ public final class ThemeManager {
         return getActiveTheme().border();
     }
 
-    private File getConfigFile() {
+    private Path getConfigFile() {
         Minecraft mc = Minecraft.getInstance();
-        File gameDir = (mc != null && mc.gameDirectory != null) ? mc.gameDirectory : new File("C:/Users/X/AppData/Roaming/PrismLauncher/instances/Skyblock/minecraft");
-        File dir = new File(gameDir, "fallbackcgui");
-        if (!dir.exists()) {
-            dir.mkdirs();
+        Path gameDir = (mc != null && mc.gameDirectory != null)
+            ? mc.gameDirectory.toPath()
+            : FabricLoader.getInstance().getGameDir();
+        Path dir = gameDir.resolve("fallbackcgui");
+        try {
+            Files.createDirectories(dir);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to create config directory {}", dir, e);
         }
-        return new File(dir, "theme.txt");
+        return dir.resolve("theme.txt");
     }
 
     private void save() {
         try {
-            File f = getConfigFile();
-            try (FileWriter writer = new FileWriter(f, StandardCharsets.UTF_8)) {
-                writer.write(getActiveTheme().name());
-            }
-        } catch (Exception ignored) {
+            Files.writeString(getConfigFile(), getActiveTheme().name(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to save active theme", e);
         }
     }
 
     public synchronized void load() {
         try {
-            Minecraft mc = Minecraft.getInstance();
-            File gameDir = (mc != null && mc.gameDirectory != null) ? mc.gameDirectory : new File("C:/Users/X/AppData/Roaming/PrismLauncher/instances/Skyblock/minecraft");
-            File dir = new File(gameDir, "fallbackcgui");
-            File f = new File(dir, "theme.txt");
-            if (f.exists()) {
-                try (FileReader reader = new FileReader(f, StandardCharsets.UTF_8)) {
-                    char[] buf = new char[64];
-                    int len = reader.read(buf);
-                    if (len > 0) {
-                        String name = new String(buf, 0, len).trim();
-                        for (int i = 0; i < themes.size(); i++) {
-                            if (themes.get(i).name().equalsIgnoreCase(name)) {
-                                this.activeIndex = i;
-                                break;
-                            }
+            Path f = getConfigFile();
+            if (Files.isRegularFile(f)) {
+                String name = Files.readString(f, StandardCharsets.UTF_8).trim();
+                if (!name.isEmpty()) {
+                    for (int i = 0; i < themes.size(); i++) {
+                        if (themes.get(i).name().equalsIgnoreCase(name)) {
+                            this.activeIndex = i;
+                            break;
                         }
                     }
                 }
             }
             this.loaded = true;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            LOGGER.warn("Failed to load active theme", e);
         }
     }
 }
