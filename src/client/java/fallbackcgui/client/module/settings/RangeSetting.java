@@ -56,6 +56,12 @@ public class RangeSetting extends Setting<Double> {
         return low;
     }
 
+    @Override
+    public void setValue(Double value) {
+        if (value == null || value.isNaN() || value.isInfinite()) return;
+        setLow(value);
+    }
+
     public void setLow(double low) {
         if (Double.isNaN(low) || Double.isInfinite(low)) return;
         this.low = snap(low, min, high, increment);

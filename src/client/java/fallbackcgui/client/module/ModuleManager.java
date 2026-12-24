@@ -55,9 +55,10 @@ public class ModuleManager {
     }
 
     public Module getModuleByName(String name) {
+        if (name == null) return null;
         for (int i = 0; i < modules.size(); i++) {
             Module m = modules.get(i);
-            if (m.getName().equalsIgnoreCase(name)) {
+            if (name.equalsIgnoreCase(m.getName())) {
                 return m;
             }
         }

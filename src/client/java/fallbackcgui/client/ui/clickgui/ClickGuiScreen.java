@@ -156,7 +156,8 @@ public class ClickGuiScreen extends Screen {
 
     private boolean showingThemes = false;
     private boolean leftPaneHidden = false;
-    private double leftPaneVis = 1.0;
+    private double leftPaneProgress = 1.0;
+    private double leftPaneVelocity = 0.0;
     private long lastHeaderClickTime = 0L;
     private float themeTabHover = 0.0f;
     private double themeScroll = 0.0;
@@ -248,8 +249,6 @@ public class ClickGuiScreen extends Screen {
 
     private void clearTransientState() {
         lastHeaderClickTime = 0L;
-        KeySetting prevKey = bindingKeySetting;
-        StringSetting prevStr = editingStringSetting;
         bindingModule = null;
         bindingKeySetting = null;
         editingStringSetting = null;
@@ -260,7 +259,6 @@ public class ClickGuiScreen extends Screen {
         draggingColorBar = 0;
         resetConfirmModule = null;
         resetConfirmTime = 0;
-        lastHeaderClickTime = 0L;
     }
 
     @Override
@@ -295,19 +293,48 @@ public class ClickGuiScreen extends Screen {
         updateLayout();
     }
 
+    private float getUiScale() {
+        Minecraft mc = Minecraft.getInstance();
+        float mcScale = (mc != null && mc.getWindow() != null) ? (float) mc.getWindow().getGuiScale() : 2.0f;
+        if (mcScale <= 0.0f) mcScale = 1.0f;
+        float target = (mcScale < 2.0f) ? 2.0f : 1.0f;
+        float maxW = Math.max(0.25f, (this.width - 16.0f) / 668.0f);
+        float maxH = Math.max(0.25f, (this.height - 64.0f) / 300.0f);
+        return Math.min(target, Math.min(maxW, maxH));
+    }
+
+    private int virtualWidth(float uiScale) {
+        return Math.max(1, Math.round(this.width / uiScale));
+    }
+
+    private int virtualHeight(float uiScale) {
+        return Math.max(1, Math.round(this.height / uiScale));
+    }
+
     private void updateLayout() {
+        updateLayout(getUiScale());
+    }
+
+    private void updateLayout(float uiScale) {
+        int vw = virtualWidth(uiScale);
+        int vh = virtualHeight(uiScale);
         int totalH = 300;
         int leftW = 140;
         int centerW = 270;
         int rightW = 230;
-        double leftSlotW = (leftW + 14) * leftPaneVis;
-        double maxLayoutW = leftSlotW + centerW + 14 + rightW;
-        double startX = Math.max(6.0, (this.width - maxLayoutW) / 2.0);
-        int baseY = Math.max(50, (this.height - totalH) / 2 + 18);
-        leftX = startX - (1.0 - leftPaneVis) * 16.0;
-        leftY = baseY;
-        centerX = startX + leftSlotW;
+        int baseY = Math.max(50, (vh - totalH) / 2);
+        double rp = Math.max(0.0, Math.min(1.0, drawerProgress));
+        double cx = (vw - centerW) / 2.0 - 29.0 * rp;
+        if (cx - 14 - leftW < 6.0) {
+            cx = 6.0 + leftW + 14;
+        }
+        if (cx + centerW + 14 + rightW > vw - 6.0) {
+            cx = Math.max(6.0, vw - 6.0 - rightW - 14 - centerW);
+        }
+        centerX = cx;
         centerY = baseY;
+        leftX = centerX - 14 - leftW;
+        leftY = baseY;
         rightX = centerX + centerW + 14;
         rightY = baseY;
     }
@@ -366,7 +393,12 @@ public class ClickGuiScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor extractor, int mouseX, int mouseY, float delta) {
         if (this.font == null) return;
-        Render2D.beginFrame();
+        float uiScale = getUiScale();
+        int vw = virtualWidth(uiScale);
+        int vMouseX = Math.round(mouseX / uiScale);
+        int vMouseY = Math.round(mouseY / uiScale);
+
+        Render2D.beginFrame(uiScale);
         updateThemeColors();
         long now = System.nanoTime();
         if (lastNanos == 0) lastNanos = now;
@@ -380,13 +412,18 @@ public class ClickGuiScreen extends Screen {
         int leftW = 140;
         int centerW = 270;
         int rightW = 230;
-        double targetLeftVis = leftPaneHidden ? 0.0 : 1.0;
-        if (Math.abs(targetLeftVis - leftPaneVis) > 1e-4) {
-            leftPaneVis += (targetLeftVis - leftPaneVis) * frameDecay20;
-        } else {
-            leftPaneVis = targetLeftVis;
+
+        double targetLeft = leftPaneHidden ? 0.0 : 1.0;
+        double wLeftSpring = leftPaneHidden ? 24.0 : 18.0;
+        double deltaLeft = leftPaneProgress - targetLeft;
+        double tempLeft = (leftPaneVelocity + wLeftSpring * deltaLeft) * dt;
+        double eLeft = Math.exp(-wLeftSpring * dt);
+        leftPaneProgress = targetLeft + (deltaLeft + tempLeft) * eLeft;
+        leftPaneVelocity = (leftPaneVelocity - wLeftSpring * tempLeft) * eLeft;
+        if (Math.abs(leftPaneProgress - targetLeft) < 0.0005 && Math.abs(leftPaneVelocity) < 0.005) {
+            leftPaneProgress = targetLeft;
+            leftPaneVelocity = 0.0;
         }
-        updateLayout();
 
         double targetDrawer = (expandedModule != null) ? 1.0 : 0.0;
         double wSpring = (expandedModule != null) ? 18.0 : 24.0;
@@ -401,6 +438,8 @@ public class ClickGuiScreen extends Screen {
             drawerProgress = targetDrawer;
             drawerVelocity = 0.0;
         }
+
+        updateLayout(uiScale);
 
         double deltaContent = contentProgress - 1.0;
         double tempContent = (contentVelocity + wSpring * deltaContent) * dt;
@@ -429,43 +468,38 @@ public class ClickGuiScreen extends Screen {
         float paneX = (float) (rightX - FADE_SLIDE * (1.0f - pClamped));
         float paneY = (float) rightY;
 
-        renderDynamicIsland(extractor, mouseX, mouseY);
+        float lpClamped = Math.max(0.0f, Math.min(1.0f, (float) leftPaneProgress));
+        float leftDrawX = (float) (leftX + FADE_SLIDE * (1.0f - lpClamped));
 
-        if (showingThemes) {
-            renderThemesPage(extractor, (int) centerX, (int) centerY, centerW + rightW + 14, totalH, mouseX, mouseY);
-            renderLeftPaneClipped(extractor, leftW, totalH, mouseX, mouseY);
-        } else {
-            if (drawerProgress > 0.0005 || expandedModule != null) {
-                renderRightSettingsPane(extractor, paneX, paneY, rightW, totalH, (int) centerX + centerW, mouseX, mouseY);
+        var pose = extractor.pose();
+        pose.pushMatrix();
+        pose.scale(uiScale, uiScale);
+        try {
+            renderDynamicIsland(extractor, vw, vMouseX, vMouseY);
+
+            if (showingThemes) {
+                renderThemesPage(extractor, (int) centerX, (int) centerY, centerW + rightW + 14, totalH, vMouseX, vMouseY);
+                if (leftPaneProgress > 0.0005 || !leftPaneHidden) {
+                    renderLeftCategoryPane(extractor, leftDrawX, (float) leftY, leftW, totalH, (int) centerX, vMouseX, vMouseY);
+                }
+            } else {
+                if (drawerProgress > 0.0005 || expandedModule != null) {
+                    renderRightSettingsPane(extractor, paneX, paneY, rightW, totalH, (int) centerX + centerW, vw, vMouseX, vMouseY);
+                }
+
+                renderCenterModulePane(extractor, (int) centerX, (int) centerY, centerW, totalH, vMouseX, vMouseY);
+                if (leftPaneProgress > 0.0005 || !leftPaneHidden) {
+                    renderLeftCategoryPane(extractor, leftDrawX, (float) leftY, leftW, totalH, (int) centerX, vMouseX, vMouseY);
+                }
             }
-
-            renderCenterModulePane(extractor, (int) centerX, (int) centerY, centerW, totalH, mouseX, mouseY);
-            renderLeftPaneClipped(extractor, leftW, totalH, mouseX, mouseY);
+        } finally {
+            pose.popMatrix();
         }
 
         super.extractRenderState(extractor, mouseX, mouseY, delta);
     }
 
-    private void renderLeftPaneClipped(GuiGraphicsExtractor extractor, int leftW, int totalH, int mouseX, int mouseY) {
-        if (leftPaneVis <= 0.02) return;
-        if (leftPaneVis < 0.999) {
-            int clipX1 = Math.max(0, (int) Math.floor(leftX));
-            int clipY1 = Math.max(0, (int) leftY - 2);
-            int clipX2 = Math.max(clipX1 + 1, (int) Math.floor(centerX) - 10);
-            int clipY2 = Math.max(clipY1 + 1, (int) leftY + totalH + 2);
-            if (clipX2 <= clipX1 + 1) return;
-            extractor.enableScissor(clipX1, clipY1, clipX2, clipY2);
-            try {
-                renderLeftCategoryPane(extractor, (int) Math.round(leftX), (int) leftY, leftW, totalH, mouseX, mouseY);
-            } finally {
-                extractor.disableScissor();
-            }
-        } else {
-            renderLeftCategoryPane(extractor, (int) Math.round(leftX), (int) leftY, leftW, totalH, mouseX, mouseY);
-        }
-    }
-
-    private void renderDynamicIsland(GuiGraphicsExtractor extractor, int mouseX, int mouseY) {
+    private void renderDynamicIsland(GuiGraphicsExtractor extractor, int viewW, int mouseX, int mouseY) {
         float t = (float) ((System.nanoTime() - START_NANOS) / 1_000_000_000.0);
         float speed = 3.0f;
         float charDelay = 0.35f;
@@ -489,7 +523,7 @@ public class ClickGuiScreen extends Screen {
         }
 
         int iw = (int) Math.round(islandWidth);
-        int ix = (this.width - iw) / 2;
+        int ix = (viewW - iw) / 2;
         int iy = 14;
         int ih = 30;
 
@@ -537,79 +571,94 @@ public class ClickGuiScreen extends Screen {
         }
     }
 
-    private void renderLeftCategoryPane(GuiGraphicsExtractor extractor, int x, int y, int w, int h, int mouseX, int mouseY) {
-        Render2D.drawRoundedRect(extractor, x, y, w, h, 16.0f, BG_COLOR);
+    private void renderLeftCategoryPane(GuiGraphicsExtractor extractor, float fx, float fy, int w, int h, int clipRight, int mouseX, int mouseY) {
+        float p = Math.max(0.0f, Math.min(1.0f, (float) leftPaneProgress));
+        float pFadeClamped = Math.max(0.0f, Math.min(1.0f, p / 0.7f));
+        float fade = pFadeClamped * pFadeClamped * (3.0f - 2.0f * pFadeClamped);
+        if (fade <= 0.01f) return;
 
-        int startY = y + 16;
-        Category[] cats = Category.values();
-        float time = (float) ((System.nanoTime() - START_NANOS) / 1_000_000_000.0);
+        int scX2 = Math.max(1, clipRight);
+        int scY1 = Math.max(0, (int) fy - 10);
+        int scY2 = Math.max(scY1 + 1, (int) fy + h + 20);
+        extractor.enableScissor(0, scY1, scX2, scY2);
+        try {
+            int x = Math.round(fx);
+            int y = Math.round(fy);
+            Render2D.drawRoundedRect(extractor, fx, fy, (float) w, (float) h, 16.0f, applyAlpha(BG_COLOR, fade));
 
-        double catTarget = showingThemes ? -100.0 : (selectedCategory.ordinal() * 36.0);
-        if (!catSpring.init) catSpring.snap(catTarget);
-        catSpring.update(catTarget, 22.0, frameDt);
-        double catVisTarget = (!showingThemes && searchFilter.isEmpty()) ? 1.0 : 0.0;
-        catVis += (catVisTarget - catVis) * (1.0 - Math.exp(-18.0 * frameDt));
-        if (!showingThemes && catVis > 0.01) {
-            Render2D.drawSelectionPill(extractor, x + 10, startY + (float) catSpring.pos, w - 20, 30, 8.0f, (float) catVis, false);
-        }
+            int startY = y + 16;
+            Category[] cats = Category.values();
+            float time = frameTime;
 
-        if (catHover.length < cats.length) {
-            catHover = new float[cats.length];
-        }
-        int catY = startY;
-        for (int idx = 0; idx < cats.length; idx++) {
-            Category cat = cats[idx];
-            boolean isHovered = !leftPaneHidden && leftPaneVis > 0.95 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= catY && mouseY <= catY + 30;
-
-            float sel = (!showingThemes ? Render2D.smoothstep((float) Math.max(0, 1.0 - Math.abs(catSpring.pos - idx * 36.0) / 36.0)) * (float) catVis : 0.0f);
-
-            catHover[idx] += ((isHovered ? 1.0f : 0.0f) - catHover[idx]) * (float) (1.0 - Math.exp(-20.0 * frameDt));
-
-            float washAlpha = catHover[idx] * (1.0f - sel);
-            if (washAlpha > 0.02f) {
-                Render2D.drawRoundedRect(extractor, x + 10, catY, w - 20, 30, 8.0f, applyAlpha(HOVER_WASH, washAlpha));
+            double catTarget = showingThemes ? -100.0 : (selectedCategory.ordinal() * 36.0);
+            if (!catSpring.init) catSpring.snap(catTarget);
+            catSpring.update(catTarget, 22.0, frameDt);
+            double catVisTarget = (!showingThemes && searchFilter.isEmpty()) ? 1.0 : 0.0;
+            catVis += (catVisTarget - catVis) * (1.0 - Math.exp(-18.0 * frameDt));
+            if (!showingThemes && catVis * fade > 0.01) {
+                Render2D.drawSelectionPill(extractor, x + 10, startY + (float) catSpring.pos, w - 20, 30, 8.0f, (float) catVis * fade, false);
             }
 
-            int textShiftX = (int) Math.round(3.0f * sel);
+            if (catHover.length < cats.length) {
+                catHover = new float[cats.length];
+            }
+            int catY = startY;
+            for (int idx = 0; idx < cats.length; idx++) {
+                Category cat = cats[idx];
+                boolean isHovered = !leftPaneHidden && leftPaneProgress > 0.6 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= catY && mouseY <= catY + 30;
 
-            if (!showingThemes && cat == selectedCategory && searchFilter.isEmpty()) {
-                drawGradientText(extractor, cat.getDisplayName(), x + 18 + textShiftX, catY + 10, GRAD_START, GRAD_END, time + idx * 0.4f, 2.2f, 0.22f, true);
+                float sel = (!showingThemes ? Render2D.smoothstep((float) Math.max(0, 1.0 - Math.abs(catSpring.pos - idx * 36.0) / 36.0)) * (float) catVis : 0.0f);
+
+                catHover[idx] += ((isHovered ? 1.0f : 0.0f) - catHover[idx]) * frameDecay20;
+
+                float washAlpha = catHover[idx] * (1.0f - sel) * fade;
+                if (washAlpha > 0.02f) {
+                    Render2D.drawRoundedRect(extractor, x + 10, catY, w - 20, 30, 8.0f, applyAlpha(HOVER_WASH, washAlpha));
+                }
+
+                int textShiftX = (int) Math.round(3.0f * sel);
+
+                if (!showingThemes && cat == selectedCategory && searchFilter.isEmpty()) {
+                    drawGradientText(extractor, cat.getDisplayName(), x + 18 + textShiftX, catY + 10, applyAlpha(GRAD_START, fade), applyAlpha(GRAD_END, fade), time + idx * 0.4f, 2.2f, 0.22f, true);
+                } else {
+                    int textColor = applyAlpha(Render2D.interpolateColor(
+                        Render2D.interpolateColor(TEXT_DIM, TEXT_HOVER, catHover[idx]),
+                        0xFFFFFFFF,
+                        sel
+                    ), fade);
+                    extractor.text(this.font, styledBold(cat.getDisplayName()), x + 18 + textShiftX, catY + 10, textColor, false);
+                }
+
+                catY += 36;
+            }
+
+            int themeY = y + h - 42;
+            boolean isThemeHovered = !leftPaneHidden && leftPaneProgress > 0.6 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= themeY && mouseY <= themeY + 30;
+            themeTabHover += ((isThemeHovered ? 1.0f : 0.0f) - themeTabHover) * frameDecay20;
+
+            if (showingThemes) {
+                Render2D.drawSelectionPill(extractor, x + 10, themeY, w - 20, 30, 8.0f, fade, false);
+            } else if (themeTabHover * fade > 0.02f) {
+                Render2D.drawRoundedRect(extractor, x + 10, themeY, w - 20, 30, 8.0f, applyAlpha(HOVER_WASH, themeTabHover * fade));
+            }
+
+            float palX = x + 24.0f;
+            float palY = themeY + 15.0f;
+            int palCol = applyAlpha(showingThemes ? 0xFFFFFFFF : Render2D.interpolateColor(TEXT_DIM, TEXT_HOVER, themeTabHover), fade);
+            Theme activeTheme = ThemeManager.INSTANCE.getActiveTheme();
+            int c0 = activeTheme.accent();
+            int c1 = activeTheme.secondary();
+            int c2 = Render2D.interpolateColor(c1, 0xFFFFFFFF, 0.35f);
+            Render2D.drawThemeGradientCircle(extractor, palX, palY, 5.2f, time, c0, c1, c2, fade);
+
+            int shiftTheme = showingThemes ? 3 : 0;
+            if (showingThemes) {
+                drawGradientText(extractor, "Theme", (int)(palX + 12 + shiftTheme), themeY + 10, applyAlpha(GRAD_START, fade), applyAlpha(GRAD_END, fade), time + 1.5f, 2.2f, 0.22f, true);
             } else {
-                int textColor = Render2D.interpolateColor(
-                    Render2D.interpolateColor(TEXT_DIM, TEXT_HOVER, catHover[idx]),
-                    0xFFFFFFFF,
-                    sel
-                );
-                extractor.text(this.font, styledBold(cat.getDisplayName()), x + 18 + textShiftX, catY + 10, textColor, false);
+                extractor.text(this.font, styledBold("Theme"), (int)(palX + 12 + shiftTheme), themeY + 10, palCol, false);
             }
-
-            catY += 36;
-        }
-
-        int themeY = y + h - 42;
-        boolean isThemeHovered = !leftPaneHidden && leftPaneVis > 0.95 && mouseX >= x + 10 && mouseX <= x + w - 10 && mouseY >= themeY && mouseY <= themeY + 30;
-        themeTabHover += ((isThemeHovered ? 1.0f : 0.0f) - themeTabHover) * (float) (1.0 - Math.exp(-20.0 * frameDt));
-
-        if (showingThemes) {
-            Render2D.drawSelectionPill(extractor, x + 10, themeY, w - 20, 30, 8.0f, 1.0f, false);
-        } else if (themeTabHover > 0.02f) {
-            Render2D.drawRoundedRect(extractor, x + 10, themeY, w - 20, 30, 8.0f, applyAlpha(HOVER_WASH, themeTabHover));
-        }
-
-        float palX = x + 24.0f;
-        float palY = themeY + 15.0f;
-        int palCol = showingThemes ? 0xFFFFFFFF : Render2D.interpolateColor(TEXT_DIM, TEXT_HOVER, themeTabHover);
-        Theme activeTheme = ThemeManager.INSTANCE.getActiveTheme();
-        int c0 = activeTheme.accent();
-        int c1 = activeTheme.secondary();
-        int c2 = Render2D.interpolateColor(c1, 0xFFFFFFFF, 0.35f);
-        Render2D.drawThemeGradientCircle(extractor, palX, palY, 5.2f, time, c0, c1, c2);
-
-        int shiftTheme = showingThemes ? 3 : 0;
-        if (showingThemes) {
-            drawGradientText(extractor, "Theme", (int)(palX + 12 + shiftTheme), themeY + 10, GRAD_START, GRAD_END, time + 1.5f, 2.2f, 0.22f, true);
-        } else {
-            extractor.text(this.font, styledBold("Theme"), (int)(palX + 12 + shiftTheme), themeY + 10, palCol, false);
+        } finally {
+            extractor.disableScissor();
         }
     }
 
@@ -684,7 +733,7 @@ public class ClickGuiScreen extends Screen {
         if (targetThemeScroll < minScroll) targetThemeScroll = minScroll;
         if (targetThemeScroll > 0) targetThemeScroll = 0;
     }
-    
+        
     private void renderCenterModulePane(GuiGraphicsExtractor extractor, int x, int y, int w, int h, int mouseX, int mouseY) {
         Render2D.drawRoundedRect(extractor, x, y, w, h, 16.0f, BG_COLOR);
 
@@ -780,12 +829,12 @@ public class ClickGuiScreen extends Screen {
         extractor.disableScissor();
     }
 
-    private void renderRightSettingsPane(GuiGraphicsExtractor extractor, float x, float y, int fullW, int h, int clipLeft, int mouseX, int mouseY) {
+    private void renderRightSettingsPane(GuiGraphicsExtractor extractor, float x, float y, int fullW, int h, int clipLeft, int viewW, int mouseX, int mouseY) {
         if (drawerModule == null) return;
 
         int scX1 = Math.max(0, clipLeft);
         int scY1 = Math.max(0, (int) y - 10);
-        int scX2 = Math.max(scX1 + 1, this.width);
+        int scX2 = Math.max(scX1 + 1, viewW);
         int scY2 = Math.max(scY1 + 1, (int) y + h + 20);
         extractor.enableScissor(scX1, scY1, scX2, scY2);
 
@@ -800,7 +849,7 @@ public class ClickGuiScreen extends Screen {
 
             int listTop = (int) Math.floor(y + 12.0f);
             int listBottom = (int) Math.ceil(y + h - 10.0f);
-            extractor.enableScissor(clipLeft, listTop, this.width, listBottom);
+            extractor.enableScissor(clipLeft, listTop, viewW, listBottom);
 
             try {
                 rightScroll = Render2D.animate(targetRightScroll, rightScroll, 0.50);
@@ -968,7 +1017,8 @@ public class ClickGuiScreen extends Screen {
                             int svH = 52;
                             int hueColor = 0xFF000000 | (java.awt.Color.HSBtoRGB(hue, 1.0f, 1.0f) & 0x00FFFFFF);
 
-                            Render2D.drawRoundedGradientRect(extractor, svX, svY, svW, svH, 5.0f, 0xFFFFFFFF, hueColor, 0, 0, 0.0f, false, aK);
+                            Render2D.drawRoundedRect(extractor, svX, svY, svW, svH, 5.0f, applyAlpha(hueColor, aK));
+                            Render2D.drawRoundedGradientRect(extractor, svX, svY, svW, svH, 5.0f, 0xFFFFFFFF, 0x00FFFFFF, 0, 0, 0.0f, false, aK);
                             Render2D.drawRoundedGradientRect(extractor, svX, svY, svW, svH, 5.0f, 0x00000000, 0xFF000000, 0x33FFFFFF, 0x33FFFFFF, 1.0f, true, aK);
 
                             float curX = svX + sat * svW;
@@ -985,7 +1035,8 @@ public class ClickGuiScreen extends Screen {
 
                             int alphaBarY = pickerY + 78;
                             int pureRgb = col.getRGB() & 0x00FFFFFF;
-                            Render2D.drawRoundedGradientRect(extractor, barX, alphaBarY, barW, 6.0f, 3.0f, 0x22000000 | pureRgb, 0xFF000000 | pureRgb, 0x22FFFFFF, 0x22FFFFFF, 0.75f, false, aK);
+                            Render2D.drawTintedGradientRect(extractor, barX, alphaBarY, barW, 6.0f, 3.0f, 0x22FFFFFF, 0xFFFFFFFF, 0, 0, 0.0f, false, applyAlpha(0xFF000000 | pureRgb, aK));
+                            Render2D.drawRoundedRectWithBorder(extractor, barX, alphaBarY, barW, 6.0f, 3.0f, 0x00000000, 0x22FFFFFF, 0.75f, aK);
                             int alphaKnobX = barX + (int) Math.round(barW * (alphaVal / 255.0f));
                             Render2D.drawRoundedRect(extractor, alphaKnobX - 2, alphaBarY - 2, 5, 10, 2.5f, applyAlpha(0xFFFFFFFF, aK));
 
@@ -1093,8 +1144,10 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        double mx = event.x();
-        double my = event.y();
+        float uiScale = getUiScale();
+        int vw = virtualWidth(uiScale);
+        double mx = event.x() / uiScale;
+        double my = event.y() / uiScale;
         int button = event.button();
 
         int totalH = 300;
@@ -1103,7 +1156,7 @@ public class ClickGuiScreen extends Screen {
         int rightW = 230;
 
         int iw = (int) Math.round(islandWidth);
-        int ix = (this.width - iw) / 2;
+        int ix = (vw - iw) / 2;
         int iy = 14;
         int ih = 30;
 
@@ -1121,8 +1174,7 @@ public class ClickGuiScreen extends Screen {
             searchFocused = false;
         }
 
-        double maxLeftClickX = leftPaneVis < 0.999 ? Math.min(leftX + leftW, Math.floor(centerX) - 10) : leftX + leftW;
-        if (!leftPaneHidden && leftPaneVis > 0.95 && mx >= leftX && mx <= maxLeftClickX && my >= leftY && my <= leftY + totalH) {
+        if (!leftPaneHidden && leftPaneProgress >= 0.6 && mx >= leftX && mx <= leftX + leftW && my >= leftY && my <= leftY + totalH) {
             lastHeaderClickTime = 0L;
             int themeBtnY = (int) leftY + totalH - 42;
             if (mx >= leftX + 10 && mx <= leftX + leftW - 10 && my >= themeBtnY && my <= themeBtnY + 30) {
@@ -1183,7 +1235,6 @@ public class ClickGuiScreen extends Screen {
                 if (lastHeaderClickTime > 0L && (nowMs - lastHeaderClickTime) < 350L) {
                     leftPaneHidden = !leftPaneHidden;
                     lastHeaderClickTime = 0L;
-                    SoundUtil.playClickSound();
                 } else {
                     lastHeaderClickTime = nowMs;
                 }
@@ -1253,6 +1304,7 @@ public class ClickGuiScreen extends Screen {
                         draggingNumberSetting = num;
                         dragBarX = barX;
                         dragBarW = barW;
+                        setDragging(true);
                         updateNumberDrag(mx);
                         return true;
                     }
@@ -1272,6 +1324,7 @@ public class ClickGuiScreen extends Screen {
                         draggingRangeSetting = rng;
                         dragBarX = barX;
                         dragBarW = barW;
+                        setDragging(true);
                         if (minX == maxX) {
                             draggingRangeHigh = (mx >= minX);
                         } else {
@@ -1324,6 +1377,7 @@ public class ClickGuiScreen extends Screen {
                                 dragSvY = svY;
                                 dragSvW = svW;
                                 dragSvH = svH;
+                                setDragging(true);
                                 updateColorDrag(mx, my);
                                 return true;
                             }
@@ -1336,6 +1390,7 @@ public class ClickGuiScreen extends Screen {
                                 draggingColorBar = 1;
                                 dragBarX = barX;
                                 dragBarW = barW;
+                                setDragging(true);
                                 updateColorDrag(mx, my);
                                 return true;
                             }
@@ -1346,6 +1401,7 @@ public class ClickGuiScreen extends Screen {
                                 draggingColorBar = 2;
                                 dragBarX = barX;
                                 dragBarW = barW;
+                                setDragging(true);
                                 updateColorDrag(mx, my);
                                 return true;
                             }
@@ -1446,17 +1502,20 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
-        if (event.button() == 0) {
+        if (draggingNumberSetting != null || draggingRangeSetting != null || draggingColorSetting != null) {
+            float uiScale = getUiScale();
+            double mx = event.x() / uiScale;
+            double my = event.y() / uiScale;
             if (draggingNumberSetting != null) {
-                updateNumberDrag(event.x());
+                updateNumberDrag(mx);
                 return true;
             }
             if (draggingRangeSetting != null) {
-                updateRangeDrag(event.x());
+                updateRangeDrag(mx);
                 return true;
             }
             if (draggingColorSetting != null) {
-                updateColorDrag(event.x(), event.y());
+                updateColorDrag(mx, my);
                 return true;
             }
         }
@@ -1465,6 +1524,7 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        setDragging(false);
         draggingNumberSetting = null;
         draggingRangeSetting = null;
         draggingColorSetting = null;
@@ -1500,12 +1560,15 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        float uiScale = getUiScale();
+        double mx = mouseX / uiScale;
+        double my = mouseY / uiScale;
         int totalH = 300;
         int centerW = 270;
         int rightW = 230;
 
         if (showingThemes) {
-            if (mouseX >= centerX && mouseX <= centerX + centerW + rightW + 14 && mouseY >= centerY && mouseY <= centerY + totalH) {
+            if (mx >= centerX && mx <= centerX + centerW + rightW + 14 && my >= centerY && my <= centerY + totalH) {
                 targetThemeScroll += verticalAmount * 28;
                 int cols = 3;
                 int cardH = 72;
@@ -1524,7 +1587,7 @@ public class ClickGuiScreen extends Screen {
         float pClamped = Math.max(0.0f, Math.min(1.0f, (float) drawerProgress));
         int currentRightX = (int) Math.round(rightX - FADE_SLIDE * (1.0f - pClamped));
 
-        if (mouseX >= centerX && mouseX <= centerX + centerW && mouseY >= centerY && mouseY <= centerY + totalH) {
+        if (mx >= centerX && mx <= centerX + centerW && my >= centerY && my <= centerY + totalH) {
             int contentH = getFilteredModules().size() * 32;
             int visibleH = totalH - 46;
             if (contentH > visibleH) {
@@ -1538,7 +1601,7 @@ public class ClickGuiScreen extends Screen {
             return true;
         }
 
-        if (drawerModule != null && drawerProgress > 0.5 && mouseX >= currentRightX && mouseX <= currentRightX + rightW && mouseY >= rightY && mouseY <= rightY + totalH) {
+        if (drawerModule != null && drawerProgress > 0.5 && mx >= currentRightX && mx <= currentRightX + rightW && my >= rightY && my <= rightY + totalH) {
             targetRightScroll += verticalAmount * 28;
             clampRightScroll(totalH);
             return true;

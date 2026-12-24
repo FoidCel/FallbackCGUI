@@ -6,7 +6,7 @@ public class BooleanSetting extends Setting<Boolean> {
     }
 
     public void toggle() {
-        setValue(!getValue());
+        setValue(!Boolean.TRUE.equals(getValue()));
     }
 }
 

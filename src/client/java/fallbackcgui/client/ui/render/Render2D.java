@@ -109,9 +109,15 @@ public class Render2D {
     }
 
     public static void beginFrame() {
+        beginFrame(1.0f);
+    }
+
+    public static void beginFrame(float uiScale) {
         Minecraft mc = Minecraft.getInstance();
         float s = (mc != null && mc.getWindow() != null) ? (float) mc.getWindow().getGuiScale() : 2.0f;
-        frameGuiScale = s <= 0.0f ? 1.0f : s;
+        if (s <= 0.0f) s = 1.0f;
+        float eff = s * (uiScale > 0.0f ? uiScale : 1.0f);
+        frameGuiScale = eff <= 0.0f ? 1.0f : eff;
         if (!PENDING_RELEASE.isEmpty() && mc != null && mc.getTextureManager() != null) {
             TextureManager tm = mc.getTextureManager();
             for (int i = 0, n = PENDING_RELEASE.size(); i < n; i++) {
@@ -224,6 +230,18 @@ public class Render2D {
         }
     }
 
+    private static Baked registerAndCache(int w, int h, NativeImage image) {
+        Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
+        Baked baked = new Baked(id, image);
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getTextureManager() != null) {
+            mc.getTextureManager().register(id, baked);
+        }
+        CACHE.put(new Key(LOOKUP), baked);
+        cacheBytes += (long) w * h * 4L;
+        return baked;
+    }
+
     public static void clearBakedCache() {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) return;
@@ -233,6 +251,10 @@ public class Render2D {
             tm.release(b.id);
         }
         CACHE.clear();
+        for (int i = 0, n = PENDING_RELEASE.size(); i < n; i++) {
+            tm.release(PENDING_RELEASE.get(i));
+        }
+        PENDING_RELEASE.clear();
         cacheBytes = 0L;
     }
 
@@ -241,15 +263,7 @@ public class Render2D {
         Baked baked = CACHE.get(LOOKUP);
         if (baked == null) {
             evictIfNeeded();
-            NativeImage image = bakeImage(w, h, rPhys, tPhys, fa, fb, ba, bb, vertical);
-            Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
-            baked = new Baked(id, image);
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.getTextureManager() != null) {
-                mc.getTextureManager().register(id, baked);
-            }
-            CACHE.put(new Key(LOOKUP), baked);
-            cacheBytes += (long) w * h * 4L;
+            baked = registerAndCache(w, h, bakeImage(w, h, rPhys, tPhys, fa, fb, ba, bb, vertical));
         }
         return baked;
     }
@@ -374,6 +388,12 @@ public class Render2D {
         drawNormalized(extractor, x, y, w, h, r, fillA, fillB, borderA, borderB, borderThicknessPhys, vertical, alphaMul);
     }
 
+    public static void drawTintedGradientRect(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int fillA, int fillB, int borderA, int borderB, float borderThicknessPhys, boolean vertical, int tint) {
+        if (w <= 0.0f || h <= 0.0f || alphaOf(tint) <= 0) return;
+        boolean hasBorder = borderThicknessPhys > 0.0f && (alphaOf(borderA) > 0 || alphaOf(borderB) > 0);
+        drawShape(extractor, x, y, w, h, r, fillA, fillB, hasBorder ? borderA : 0, hasBorder ? borderB : 0, hasBorder ? borderThicknessPhys : 0.0f, vertical, tint);
+    }
+
     public static void drawRoundedGradient(GuiGraphicsExtractor extractor, float x, float y, float w, float h, float r, int topColor, int bottomColor) {
         drawRoundedGradientRect(extractor, x, y, w, h, r, topColor, bottomColor, 0, 0, 0.0f, true);
     }
@@ -409,8 +429,8 @@ public class Render2D {
         return image;
     }
 
-    public static void drawThemeGradientCircle(GuiGraphicsExtractor extractor, float centerX, float centerY, float radius, float time, int c0, int c1, int c2) {
-        if (radius <= 0.0f) return;
+    public static void drawThemeGradientCircle(GuiGraphicsExtractor extractor, float centerX, float centerY, float radius, float time, int c0, int c1, int c2, float alphaMul) {
+        if (radius <= 0.0f || alphaMul <= 0.01f) return;
         float gs = guiScale();
         int diam = (int) Math.ceil(radius * 2.0f * gs);
         int d = Math.max(8, ((diam + 3) / 4) * 4);
@@ -421,24 +441,18 @@ public class Render2D {
         Baked baked = CACHE.get(LOOKUP);
         if (baked == null) {
             evictIfNeeded();
-            NativeImage img = bakeGradientCircle(d, rPhys, c0, c1, c2);
-            Identifier id = Identifier.fromNamespaceAndPath("fallbackcgui", "sdf/s" + (textureCounter++));
-            baked = new Baked(id, img);
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.getTextureManager() != null) {
-                mc.getTextureManager().register(id, baked);
-            }
-            CACHE.put(new Key(LOOKUP), baked);
-            cacheBytes += (long) d * d * 4L;
+            baked = registerAndCache(d, d, bakeGradientCircle(d, rPhys, c0, c1, c2));
         }
 
+        int tintA = Math.max(0, Math.min(255, Math.round(255.0f * alphaMul)));
+        int tint = (tintA << 24) | 0x00FFFFFF;
         float angle = time * 1.1f;
         Matrix3x2fStack pose = extractor.pose();
         pose.pushMatrix();
         pose.translate(centerX, centerY);
         pose.rotate(angle);
         pose.scale(quad / baked.width, quad / baked.height);
-        extractor.blit(RenderPipelines.GUI_TEXTURED, baked.id, -baked.width / 2, -baked.height / 2, 0.0f, 0.0f, baked.width, baked.height, baked.width, baked.height, WHITE);
+        extractor.blit(RenderPipelines.GUI_TEXTURED, baked.id, -baked.width / 2, -baked.height / 2, 0.0f, 0.0f, baked.width, baked.height, baked.width, baked.height, tint);
         pose.popMatrix();
     }
 
@@ -492,7 +506,21 @@ public class Render2D {
     }
 
     public static void drawPill(GuiGraphicsExtractor extractor, float x, float y, float w, float h, int color) {
-        drawRoundedRect(extractor, x, y, w, h, h * 0.5f, color);
+        if (w <= 0.0f || h <= 0.0f || alphaOf(color) == 0) return;
+        if (w <= h) {
+            drawRoundedRect(extractor, x, y, w, h, h * 0.5f, color);
+            return;
+        }
+        float r = h * 0.5f;
+        drawCircleSdf(extractor, x + r, y + r, r, color);
+        drawCircleSdf(extractor, x + w - r, y + r, r, color);
+        int midX1 = Math.round(x + r);
+        int midX2 = Math.round(x + w - r);
+        int midY1 = Math.round(y);
+        int midY2 = Math.round(y + h);
+        if (midX2 > midX1 && midY2 > midY1) {
+            extractor.fill(midX1, midY1, midX2, midY2, color);
+        }
     }
 
     public static double animate(double target, double current, double speed) {

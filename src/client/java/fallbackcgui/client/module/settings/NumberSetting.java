@@ -8,10 +8,16 @@ public class NumberSetting extends Setting<Double> {
     private Double cachedVal = null;
 
     public NumberSetting(String name, String description, double defaultValue, double min, double max, double increment) {
-        super(name, description, snapValue(defaultValue, Math.min(min, max), Math.max(min, max), increment));
-        this.min = Math.min(min, max);
-        this.max = Math.max(min, max);
-        this.increment = increment;
+        super(name, description, snapValue(defaultValue, Math.min(safeFinite(min, 0.0), safeFinite(max, 100.0)), Math.max(safeFinite(min, 0.0), safeFinite(max, 100.0)), safeFinite(increment, 0.0)));
+        double lo = safeFinite(min, 0.0);
+        double hi = safeFinite(max, 100.0);
+        this.min = Math.min(lo, hi);
+        this.max = Math.max(lo, hi);
+        this.increment = Math.max(0.0, safeFinite(increment, 0.0));
+    }
+
+    private static double safeFinite(double v, double fallback) {
+        return Double.isFinite(v) ? v : fallback;
     }
 
     private static double snapValue(double value, double min, double max, double increment) {

@@ -1,7 +1,6 @@
 package fallbackcgui.client.ui.theme;
 
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

@@ -49,7 +49,11 @@ public class FallbackCguiClient implements ClientModInitializer {
                 if (down && !keyWasDown[k]) {
                     m.toggle();
                 }
-                keyWasDown[k] = down;
+            }
+            for (int i = 0, n = modules.size(); i < n; i++) {
+                int k = modules.get(i).getKey();
+                if (k <= 0 || k >= keyWasDown.length) continue;
+                keyWasDown[k] = inGame && GLFW.glfwGetKey(handle, k) == GLFW.GLFW_PRESS;
             }
         });
     }

@@ -63,9 +63,9 @@ public class ColorSetting extends Setting<Color> {
     }
 
     public void setFromHSB(float hue, float saturation, float brightness) {
-        float h = Math.max(0.0f, Math.min(1.0f, hue));
-        float s = Math.max(0.0f, Math.min(1.0f, saturation));
-        float b = Math.max(0.0f, Math.min(1.0f, brightness));
+        float h = Float.isNaN(hue) ? 0.0f : Math.max(0.0f, Math.min(1.0f, hue));
+        float s = Float.isNaN(saturation) ? 0.0f : Math.max(0.0f, Math.min(1.0f, saturation));
+        float b = Float.isNaN(brightness) ? 0.0f : Math.max(0.0f, Math.min(1.0f, brightness));
         int rgb = Color.HSBtoRGB(h, s, b);
         Color next = new Color((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, getAlpha());
         super.setValue(next);
